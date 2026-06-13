@@ -24,6 +24,10 @@ beyond the design below; both are noted inline where relevant:
 2. **The ADR-0001 lock revisit trigger is answered: keep N ordered locks.**
    See §Consequences.
 
+Amended 2026-06-13: four additive ergonomics affordances from the first
+dogfood split (`-dry-run` preview, same-dir `move` hint, optional per-entry
+`header`, 1-based entry numbering) — see Amendment 1.
+
 Builds on ADR-0001 (Option E there, deferred to this ADR). The
 commit-atom fold this depended on ("Make written-implies-locked+verified
 structural in the commit atom") is **done** (2026-06-13): `commit` now holds a
@@ -383,3 +387,77 @@ Harder / costs:
   `receiver`, `keys`) can express — e.g. kind-bucketed splits, or
   cross-cutting predicates over `analyze` annotations — that is the moment to
   design plan-format v2, not to bolt fields onto entries ad hoc.
+
+## Amendment 1 (2026-06-13): plan ergonomics from the `write.go` dogfood
+
+Dogfooding `-plan` to split `internal/mover/write.go` (the first real use by
+an agent that did not design it) surfaced four ergonomics gaps. None changes
+the atomic-commit contract above; all are additive. They are recorded here
+because two carry non-obvious trade-offs a future reader will second-guess.
+
+**1. `-dry-run` previews a plan without writing.** The original design has no
+way to see *what a plan would do* before the irreversible N+1 commit. The
+forcing observation: a valid plan whose sink names an existing unrelated file
+merges into it and exits 0 with no preview — correct (sinks "re-render if
+present") but unforgiving. The cheap fix falls out of the existing shape: the
+`PlanResult` (per-sink `matched` + `declarations_remaining`) is fully computed
+during validation and render, *before* `newPlanCommit().run()`. `-dry-run`
+therefore runs the entire pipeline — parse, select, all disjointness/stranded
+validation, render every sink — and returns that `PlanResult` with the commit
+(and `hookBeforeCommit`) skipped (`runPlanDryRun` → `runPlanOnce(…, dryRun:
+true)`). It catches every error a real run would; it just writes nothing. No
+retry loop wraps it (nothing is committed, so no commit-conflict can occur).
+
+- *Rejected — a separate `sflit plan-preview` subcommand.* A flag on the
+  existing `-plan` path reuses the whole executor; a subcommand would
+  duplicate the read/decode/validate plumbing.
+- *Rejected — extend `-dry-run` to single-shot moves.* The N+1 atomic commit
+  is where the "can't see it coming" risk concentrates; single-shot already
+  has a tight scope and a trivial mental model. Scoping `-dry-run` to plan
+  mode (a usage error otherwise, exit 2) keeps the flag's meaning sharp rather
+  than silently no-op'ing on a single-shot invocation.
+
+**2. Same-directory `move:false` is rejected with a targeted hint — never
+inferred.** A same-package split (the common case) requires `move: true`,
+because a same-dir copy would duplicate declarations. The tool knows at
+validation time that a sink shares the source's directory, so it *could* infer
+`move`. It deliberately does not: `move` deletes from the source, and
+inferring a destructive delete from an omitted flag violates the
+confirm-before-destructive rule the rest of sflit obeys. Instead a plan-level
+pre-check (`validatePlanMoveForSameDir`, run before any per-entry work and
+shared with `-dry-run`) rejects with exit 2, naming the offending sink and
+pointing at `"move": true` — replacing the generic per-entry same-dir-copy
+rejection that did not say *which* sink or *why at the plan level*.
+
+- *Rejected — infer `move:true` for all-same-dir plans.* Convenient, but it
+  turns a typo (forgetting `move`) into silent data movement. The hint costs
+  one retry and teaches the contract.
+
+**3. Optional per-entry `"header"`.** Splitting into a new sink in a repo with
+a file-header convention (here, CLAUDE.md's tier-3 `// file.go — owner`
+headers) otherwise needs a manual post-edit on every new file. A `header`
+string on a `PlanSplit` becomes a one-line file comment before the `package`
+clause — but **only when the sink is newly created** (`renderOp.SinkIsNew`);
+an existing sink's header is never rewritten. It threads `PlanSplit.Header` →
+`renderOp.Header` → `injectFileHeader` (`render.go`), prepending before
+goimports runs.
+
+- *Rejected — no header support (out of scope).* Defensible, but the manual
+  step recurs on every split in a header-convention repo; a single optional
+  field removes it without touching the selector grammar.
+- *Rejected — a plan-level header template (e.g. `"{sink} — …"`).* Templating
+  invites a mini-language; an explicit per-entry string is the smaller surface
+  and the author already knows each sink's purpose.
+
+**4. Per-entry error attribution numbers entries from 1, not 0.** `plan entry
+N (sink …)` now counts from 1 (`planEntryErr`, `validatePlanSinks`,
+`validatePlanKeysDisjoint`, `Plan.validate`). The messages are read by a human
+(or an agent reasoning in human terms) against a `splits` array they think of
+as "the first entry, the second entry"; 0-based attribution read as an
+off-by-one. Purely a message change — the JSON contract carries no index.
+
+These do not alter the revisit triggers above. A plan *scaffold* (auto-
+clustering decls into a skeleton plan) was considered alongside #1–#4 and
+**declined**, not deferred: clustering is the judgment the plan author owns;
+the tool's job is faithful facts (see ADR-0003 Amendment 1, which ships those
+facts as JSON).

@@ -9,6 +9,9 @@ primitive that feeds the plan that ADR-0002's batch commit executes. Motivates
 a `keys:` selector in the plan format (ADR-0002 revisit trigger), so it should
 land before that selector.
 
+Amended 2026-06-13: a machine-readable `-analyze <file> -json` map (with a plan
+scaffold considered and declined) — see Amendment 1.
+
 ## Context
 
 sflit is the concurrency-safe **write** primitive for moving top-level
@@ -286,3 +289,51 @@ Harder / costs:
   headless structural map in a stable format, re-evaluate whether `analyze`
   should wrap it instead of computing its own (consistent with ADR-0001's
   "drop the copied code when the stdlib gains the API" stance).
+
+## Amendment 1 (2026-06-13): `-analyze <file> -json` — machine-readable map, not a plan scaffold
+
+The original design states the map is human-readable text only ("Output is
+human-readable text … there is no -json form"). Dogfooding the
+`analyze → -plan keys` round trip (ADR-0002 Amendment 1) showed that "round
+trip" was, in practice, **manual transcription**: an agent read the Markdown
+and hand-copied bare `declKeys` into a plan's `keys` array. The Markdown is
+the right shape for an LLM to *reason over*; it is the wrong shape for tooling
+to *consume*.
+
+Decision: add `-analyze <file.go> -json` (also `--json`; composes with the
+`-analyze=file` equals form). It emits the same facts the Markdown renderer
+produces — `{file, package, lines, declarations:[{key, kind, name, receiver?,
+start, end, exported, refs, uses}], receivers, constraints, cycles}` — built
+from the same `collectFacts`/`refsOf`/`usesOf`/`stronglyConnected` path
+(`analyze_json.go`, `analyzeTargetJSON`), so the two outputs cannot drift in
+their facts. The load-bearing invariant: each declaration's `key` is
+**byte-identical** to the `declKey` the ADR-0002 `keys` selector consumes
+(`commit.lockAll`, `type commitEntry`, `var errConflict`). An agent can read
+`analyze -json`, group declarations into sinks, and emit a plan whose `keys`
+are those exact strings — no re-derivation, no regex to mis-anchor. Read-only,
+same single-`.go`-file scope, same 0/1/2 exit-code contract as the Markdown
+form; a directory target is the same not-yet-implemented usage error.
+
+- *Rejected — a plan scaffold (`-analyze … -plan-scaffold`) that emits a
+  ready-to-run `{source, move, splits:[…]}` skeleton.* This is the affordance
+  that looks most helpful and is most wrong. To emit `splits` the tool must
+  decide *which declarations share a sink* — the clustering judgment that is
+  the entire point of having a human/LLM in the loop. A scaffold either
+  guesses the clustering (and is usually wrong, so it is edited anyway) or
+  emits one-decl-per-sink (useless). The honest division of labour: the tool
+  supplies faithful, complete facts (`refs:` cohesion edges, `cycles` that
+  cannot be separated, move-blocking `constraints`); the planner clusters.
+  JSON delivers exactly those facts in a consumable form and stops there.
+- *Rejected — keep text-only and let agents parse the Markdown.* The Markdown
+  renders methods as `(recv) name` while the key is `recv.name`, and folds
+  spec groups into annotated lines; parsing it back to keys is exactly the
+  fragile transcription this closes. (A test that searched the Markdown for
+  raw keys passed only by coincidence — method keys happened to appear in
+  other decls' `refs:` lines — which is precisely the trap.)
+
+This supersedes the "there is no -json form" sentence in §Decision; the
+data-direction framing still holds (Markdown flows *to* the LLM for reasoning;
+JSON flows *to tooling* for plan-building; the plan flows *from* the LLM as
+strict JSON). The revisit trigger "if `analyze` and the `keys:` selector are
+both shipped and regex/receiver go unused, simplify toward key-lists" now has
+its enabling primitive.

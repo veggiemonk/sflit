@@ -1,6 +1,7 @@
 package mover
 
 import (
+	"bytes"
 	"errors"
 	"log/slog"
 	"os"
@@ -324,5 +325,307 @@ func Shared() int { return 1 }
 	}
 	if s := planRead(t, dir, "other/shared.go"); !strings.Contains(s, "func Shared()") {
 		t.Errorf("sink missing copied decl:\n%s", s)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// F1 — dry-run preview
+
+// TestRunPlanDryRun_NoFilesWritten verifies that runPlanDryRun resolves
+// declarations and reports them in PlanResult without writing any files.
+func TestRunPlanDryRun_NoFilesWritten(t *testing.T) {
+	dir := t.TempDir()
+	planWrite(t, dir, "big.go", `package p
+
+func FilterA() {}
+
+func FilterB() {}
+
+func Other() {}
+`)
+	t.Chdir(dir)
+
+	plan := Plan{
+		Source: "big.go",
+		Move:   true,
+		Splits: []PlanSplit{
+			{Sink: "a.go", Regex: "^FilterA$"},
+			{Sink: "b.go", Keys: []string{"FilterB"}},
+		},
+	}
+	res, err := runPlanDryRun(plan, nil)
+	if err != nil {
+		t.Fatalf("runPlanDryRun: %v", err)
+	}
+	// Matched declarations must be populated.
+	if len(res.Splits) != 2 {
+		t.Fatalf("splits len = %d, want 2", len(res.Splits))
+	}
+	if len(res.Splits[0].Matched) != 1 || res.Splits[0].Matched[0] != "FilterA" {
+		t.Errorf("splits[0].Matched = %v, want [FilterA]", res.Splits[0].Matched)
+	}
+	if len(res.Splits[1].Matched) != 1 || res.Splits[1].Matched[0] != "FilterB" {
+		t.Errorf("splits[1].Matched = %v, want [FilterB]", res.Splits[1].Matched)
+	}
+	// DeclarationsRemaining counts the decls not selected (Other stays).
+	if res.DeclarationsRemaining != 1 {
+		t.Errorf("declarations_remaining = %d, want 1", res.DeclarationsRemaining)
+	}
+	if res.Attempts != 1 {
+		t.Errorf("attempts = %d, want 1", res.Attempts)
+	}
+	// Sink files must NOT have been created.
+	if _, err := os.Stat(filepath.Join(dir, "a.go")); err == nil {
+		t.Error("a.go was written by dry-run; must not touch disk")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b.go")); err == nil {
+		t.Error("b.go was written by dry-run; must not touch disk")
+	}
+	// Source must be unchanged.
+	big := planRead(t, dir, "big.go")
+	if !strings.Contains(big, "func FilterA()") {
+		t.Error("dry-run must not modify source")
+	}
+}
+
+// TestRunPlanDryRun_NilLogger verifies that a nil logger does not panic.
+func TestRunPlanDryRun_NilLogger(t *testing.T) {
+	dir := t.TempDir()
+	planWrite(t, dir, "big.go", "package p\n\nfunc Foo() {}\n")
+	t.Chdir(dir)
+	plan := Plan{
+		Source: "big.go",
+		Move:   false,
+		Splits: []PlanSplit{{Sink: "other/foo.go", Keys: []string{"Foo"}}},
+	}
+	if _, err := runPlanDryRun(plan, nil); err != nil {
+		t.Fatalf("runPlanDryRun with nil logger: %v", err)
+	}
+}
+
+// TestRunPlanDryRun_ValidationError verifies that dry-run propagates usage
+// errors (e.g. invalid plan shape) before touching the filesystem.
+func TestRunPlanDryRun_ValidationError(t *testing.T) {
+	dir := t.TempDir()
+	planWrite(t, dir, "big.go", "package p\n\nfunc Foo() {}\n")
+	t.Chdir(dir)
+	// Empty splits → plan.validate() should fail.
+	plan := Plan{Source: "big.go", Splits: nil}
+	_, err := runPlanDryRun(plan, discardLogger())
+	if err == nil || !strings.Contains(err.Error(), "splits is empty") {
+		t.Fatalf("want validation error, got %v", err)
+	}
+	var ue UsageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("want UsageError, got %T: %v", err, err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// F3 — same-directory hint
+
+// TestValidatePlanMoveForSameDir_CopyRejected verifies that a plan with
+// move:false and a sink in the source's own directory returns a UsageError
+// whose message names the sink and mentions "move": true.
+func TestValidatePlanMoveForSameDir_CopyRejected(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "big.go")
+	sink := filepath.Join(dir, "small.go") // same directory as src
+
+	plan := Plan{
+		Source: src,
+		Move:   false,
+		Splits: []PlanSplit{{Sink: sink, Keys: []string{"Foo"}}},
+	}
+	err := validatePlanMoveForSameDir(plan)
+	if err == nil {
+		t.Fatal("want error for same-dir copy, got nil")
+	}
+	if !strings.Contains(err.Error(), sink) {
+		t.Errorf("error %q does not name the offending sink %q", err.Error(), sink)
+	}
+	if !strings.Contains(err.Error(), `"move": true`) {
+		t.Errorf("error %q does not mention \"move\": true", err.Error())
+	}
+	var ue UsageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("want UsageError (exit 2), got %T: %v", err, err)
+	}
+}
+
+// TestValidatePlanMoveForSameDir_MoveAllowed verifies that move:true with a
+// same-directory sink is accepted.
+func TestValidatePlanMoveForSameDir_MoveAllowed(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "big.go")
+	sink := filepath.Join(dir, "small.go")
+	plan := Plan{
+		Source: src,
+		Move:   true,
+		Splits: []PlanSplit{{Sink: sink, Keys: []string{"Foo"}}},
+	}
+	if err := validatePlanMoveForSameDir(plan); err != nil {
+		t.Fatalf("move:true with same-dir sink should be allowed, got %v", err)
+	}
+}
+
+// TestValidatePlanMoveForSameDir_CrossDirCopyAllowed verifies that move:false
+// with a sink in a different directory is accepted.
+func TestValidatePlanMoveForSameDir_CrossDirCopyAllowed(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "big.go")
+	sink := filepath.Join(dir, "other", "small.go") // different directory
+	plan := Plan{
+		Source: src,
+		Move:   false,
+		Splits: []PlanSplit{{Sink: sink, Keys: []string{"Foo"}}},
+	}
+	if err := validatePlanMoveForSameDir(plan); err != nil {
+		t.Fatalf("move:false with cross-dir sink should be allowed, got %v", err)
+	}
+}
+
+// TestRunPlan_SameDirCopyHint verifies the F3 hint surfaces through runPlan.
+func TestRunPlan_SameDirCopyHint(t *testing.T) {
+	dir := t.TempDir()
+	planWrite(t, dir, "big.go", "package p\n\nfunc Foo() {}\n")
+	t.Chdir(dir)
+	plan := Plan{
+		Source: "big.go",
+		Move:   false,
+		Splits: []PlanSplit{{Sink: "small.go", Keys: []string{"Foo"}}},
+	}
+	_, err := runPlan(plan, 0, discardLogger(), nil)
+	if err == nil {
+		t.Fatal("want same-dir copy error, got nil")
+	}
+	if !strings.Contains(err.Error(), `"move": true`) {
+		t.Errorf("error %q does not mention \"move\": true", err.Error())
+	}
+	var ue UsageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("want UsageError (exit 2), got %T: %v", err, err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// F4 — 1-based entry numbering
+
+// TestPlanEntryErr_OneBased pins that planEntryErr uses 1-based indexing.
+func TestPlanEntryErr_OneBased(t *testing.T) {
+	err := planEntryErr(0, "sink.go", errors.New("boom"))
+	if !strings.Contains(err.Error(), "plan entry 1") {
+		t.Errorf("planEntryErr(0,...) = %q, want \"plan entry 1\"", err.Error())
+	}
+	err = planEntryErr(2, "sink.go", errors.New("boom"))
+	if !strings.Contains(err.Error(), "plan entry 3") {
+		t.Errorf("planEntryErr(2,...) = %q, want \"plan entry 3\"", err.Error())
+	}
+}
+
+// TestValidatePlanSinks_OneBased pins 1-based numbering in validatePlanSinks.
+func TestValidatePlanSinks_OneBased(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "big.go")
+	// Two entries targeting the same sink → "entries 1 and 2".
+	plan := Plan{
+		Source: src,
+		Move:   true,
+		Splits: []PlanSplit{
+			{Sink: filepath.Join(dir, "a.go"), Keys: []string{"Foo"}},
+			{Sink: filepath.Join(dir, "a.go"), Keys: []string{"Bar"}},
+		},
+	}
+	err := validatePlanSinks(plan)
+	if err == nil {
+		t.Fatal("want duplicate-sink error, got nil")
+	}
+	if !strings.Contains(err.Error(), "entries 1 and 2") {
+		t.Errorf("error %q should say \"entries 1 and 2\"", err.Error())
+	}
+}
+
+// TestValidatePlanKeysDisjoint_OneBased pins 1-based numbering in
+// validatePlanKeysDisjoint.
+func TestValidatePlanKeysDisjoint_OneBased(t *testing.T) {
+	entries := []planEntry{
+		{ps: PlanSplit{Sink: "a.go"}, keys: []string{"Foo"}},
+		{ps: PlanSplit{Sink: "b.go"}, keys: []string{"Foo"}},
+	}
+	err := validatePlanKeysDisjoint(entries)
+	if err == nil {
+		t.Fatal("want disjoint error, got nil")
+	}
+	if !strings.Contains(err.Error(), "entries 1") || !strings.Contains(err.Error(), "2") {
+		t.Errorf("error %q should mention entries 1 and 2", err.Error())
+	}
+}
+
+// ---------------------------------------------------------------------------
+// F5 — optional per-entry header field
+
+const headerSrc = `package p
+
+func Foo() {}
+`
+
+// TestPlanSplit_HeaderNewSink verifies that a non-empty Header is injected as a
+// file comment before the package clause when the sink is being created fresh.
+func TestPlanSplit_HeaderNewSink(t *testing.T) {
+	dir := t.TempDir()
+	planWrite(t, dir, "big.go", headerSrc)
+	t.Chdir(dir)
+
+	plan := Plan{
+		Source: "big.go",
+		Move:   true,
+		Splits: []PlanSplit{
+			{Sink: "foo.go", Keys: []string{"Foo"}, Header: "foo.go — owns Foo"},
+		},
+	}
+	if _, err := runPlan(plan, 0, discardLogger(), nil); err != nil {
+		t.Fatalf("runPlan: %v", err)
+	}
+
+	got := planRead(t, dir, "foo.go")
+	// Must start with the header comment followed eventually by package.
+	if !bytes.HasPrefix([]byte(got), []byte("// foo.go — owns Foo\n")) {
+		t.Errorf("foo.go does not start with header comment:\n%s", got)
+	}
+	// The package clause must follow the header (with a blank line).
+	if !strings.Contains(got, "// foo.go — owns Foo\n\npackage") {
+		t.Errorf("foo.go: expected header comment then blank line then package, got:\n%s", got)
+	}
+}
+
+// TestPlanSplit_HeaderExistingSinkIgnored verifies that when the sink already
+// exists, the Header field is silently ignored.
+func TestPlanSplit_HeaderExistingSinkIgnored(t *testing.T) {
+	dir := t.TempDir()
+	planWrite(t, dir, "big.go", headerSrc)
+	// Pre-create the sink with some content.
+	planWrite(t, dir, "foo.go", "package p\n\nvar X = 1\n")
+	t.Chdir(dir)
+
+	// Use move:true targeting the pre-existing foo.go to test that Header is
+	// ignored for an existing sink.
+	plan := Plan{
+		Source: "big.go",
+		Move:   true,
+		Splits: []PlanSplit{
+			{Sink: "foo.go", Keys: []string{"Foo"}, Header: "should not appear"},
+		},
+	}
+	if _, err := runPlan(plan, 0, discardLogger(), nil); err != nil {
+		t.Fatalf("runPlan: %v", err)
+	}
+
+	got := planRead(t, dir, "foo.go")
+	if strings.Contains(got, "should not appear") {
+		t.Errorf("header was injected into existing sink:\n%s", got)
+	}
+	// The pre-existing var must still be there.
+	if !strings.Contains(got, "var X = 1") {
+		t.Errorf("existing content lost:\n%s", got)
 	}
 }

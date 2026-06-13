@@ -50,6 +50,9 @@ func renderSource(op renderOp) ([]byte, error) {
 // op's MovedFile/OrigSink/extracted and never the post-move source AST, so a
 // batch caller may render every sink before or after renderSource without
 // ordering hazard (the source mutation touches neither MovedFile nor OrigSink).
+//
+// When op.SinkIsNew and op.Header is non-empty, a one-line file comment
+// (`// <header>`) is prepended before the package clause.
 func renderSink(op renderOp) ([]byte, error) {
 	movedBytes, err := printNode(op.Fset, op.MovedFile)
 	if err != nil {
@@ -59,6 +62,9 @@ func renderSink(op renderOp) ([]byte, error) {
 	var combined []byte
 	if op.SinkIsNew {
 		combined = movedBytes
+		if op.Header != "" {
+			combined = injectFileHeader(op.Header, combined)
+		}
 	} else {
 		existing, err := printNode(op.SinkFset, op.OrigSink)
 		if err != nil {
@@ -81,6 +87,21 @@ func renderSink(op renderOp) ([]byte, error) {
 		return nil, fmt.Errorf("imports.Process sink: %w", err)
 	}
 	return sinkBytes, nil
+}
+
+// injectFileHeader prepends `// <header>\n\n` before the `package` clause in
+// the rendered bytes. If no package clause is found the bytes are returned
+// unchanged (defensive; printNode always emits one for a valid *ast.File).
+func injectFileHeader(header string, b []byte) []byte {
+	i := bytes.Index(b, []byte("package "))
+	if i < 0 {
+		return b
+	}
+	prefix := []byte("// " + header + "\n\n")
+	out := make([]byte, 0, len(prefix)+len(b))
+	out = append(out, prefix...)
+	out = append(out, b...)
+	return out
 }
 
 // carryNamedImports re-adds the source's named imports — plus any

@@ -38,11 +38,18 @@ type Plan struct {
 // mutually exclusive with Regex/Receiver (an entry uses one vocabulary). The
 // receiver+regex combination carries the single-shot "methods of T matching R"
 // semantics unchanged.
+//
+// Header, when non-empty, is injected as a one-line file comment immediately
+// before the package clause of a NEW sink (one being created from scratch).
+// If the sink file already exists, Header is silently ignored — only new files
+// receive it. The comment takes the form `// <header>` followed by a blank
+// line before `package`.
 type PlanSplit struct {
 	Sink     string   `json:"sink"`
 	Regex    string   `json:"regex"`
 	Receiver string   `json:"receiver"`
 	Keys     []string `json:"keys"`
+	Header   string   `json:"header"`
 }
 
 // decodePlan reads a JSON plan from r with strict decoding: unknown fields and
@@ -80,7 +87,7 @@ func (p Plan) validate() error {
 	}
 	for i, s := range p.Splits {
 		if s.Sink == "" {
-			return usageError(fmt.Errorf("plan entry %d: missing sink", i))
+			return usageError(fmt.Errorf("plan entry %d: missing sink", i+1))
 		}
 		hasKeys := len(s.Keys) > 0
 		hasPattern := s.Regex != "" || s.Receiver != ""
@@ -88,22 +95,22 @@ func (p Plan) validate() error {
 		case hasKeys && hasPattern:
 			return usageError(fmt.Errorf(
 				"plan entry %d (sink %s): keys is mutually exclusive with regex/receiver; use one selector form",
-				i, s.Sink,
+				i+1, s.Sink,
 			))
 		case !hasKeys && !hasPattern:
 			return usageError(fmt.Errorf(
 				"plan entry %d (sink %s): needs one selector — regex, receiver, or keys",
-				i, s.Sink,
+				i+1, s.Sink,
 			))
 		}
 		if s.Regex != "" {
 			if _, err := regexp.Compile(s.Regex); err != nil {
-				return usageError(fmt.Errorf("plan entry %d (sink %s): invalid regex: %w", i, s.Sink, err))
+				return usageError(fmt.Errorf("plan entry %d (sink %s): invalid regex: %w", i+1, s.Sink, err))
 			}
 		}
 		if hasKeys {
 			if _, err := parseKeys(s.Keys); err != nil {
-				return usageError(fmt.Errorf("plan entry %d (sink %s): %w", i, s.Sink, err))
+				return usageError(fmt.Errorf("plan entry %d (sink %s): %w", i+1, s.Sink, err))
 			}
 		}
 	}

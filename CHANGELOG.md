@@ -45,6 +45,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are resolved syntactically and carry the same file-local false-edge caveat
   as the stranded-refs check. Single `.go` file only for now;
   directory/package mode is planned. Documented in `--tool-schema`.
+- `sflit -analyze <file.go> -json`: the same structural map as
+  machine-readable JSON (`{file, package, lines, declarations:[{key, kind,
+  name, receiver?, start, end, exported, refs, uses}], receivers,
+  constraints, cycles}`). Each declaration's `key` is byte-identical to the
+  `declKeys` the plan's `keys` selector consumes, so tooling can pipe
+  `analyze -json` straight into a `-plan` without hand-transcribing names
+  from the Markdown. Read-only, same single-file scope and exit codes as the
+  Markdown form.
+- `sflit -plan <file.json> -dry-run`: validate, resolve, and render the whole
+  plan and print its preview — which declarations each sink would receive and
+  how many would remain in the source — without writing any file. Add `-json`
+  for the preview as the structured result shape; without it, a concise
+  human-readable summary. `-dry-run` requires `-plan` (it has no single-shot
+  meaning) and is the safe check before the atomic commit.
+- Plan entries accept an optional `header` string: when the sink is newly
+  created it becomes a one-line file comment (`// <header>`) before the
+  `package` clause; ignored when the sink already exists, so existing file
+  headers are left untouched.
+- A same-directory split with `move:false` is now rejected up front with a
+  targeted hint naming the offending sink and pointing at `"move": true`,
+  instead of the generic per-entry same-directory-copy rejection. `move` is
+  never silently inferred — that would turn an omitted flag into a
+  destructive delete.
+
+### Changed
+
+- Plan per-entry error messages now number entries from 1 (`plan entry 1
+  (sink …)`) instead of 0, matching how a human reads a plan's `splits` list.
 - Optimistic concurrency for parallel invocations: it is safe to fan out N
   concurrent runs on the same files with no external coordination. Each run
   records SHA-256 pre-image snapshots at parse, verifies them under a short

@@ -34,6 +34,7 @@ type renderOp struct {
 	SrcPath           string
 	SinkPath          string
 	Selection         string
+	Header            string // optional file-comment for new sinks (F5)
 	extracted         []extraction
 	OrigSinkDeclCount int
 	SinkIsNew         bool

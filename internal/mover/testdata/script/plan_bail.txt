@@ -19,7 +19,7 @@ stderr 'unknown key "Nope"'
 
 # Per-entry attribution: collisions/no-match name the entry and sink.
 ! exec sflit -plan nomatch.json
-stderr 'plan entry 0 \(sink z.go\)'
+stderr 'plan entry 1 \(sink z.go\)'
 
 # Mixing keys with regex in one entry (selector-shape / exit 2).
 ! exec sflit -plan mixed.json

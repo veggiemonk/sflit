@@ -27,7 +27,7 @@ func schemaMap(t *testing.T) map[string]any {
 func TestToolSchema_PropertiesMatchFlagSet(t *testing.T) {
 	var cfg Config
 	var jsonOutput, debug bool
-	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug, new(string))
+	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug, new(string), new(bool))
 	flags := map[string]bool{}
 	fs.VisitAll(func(f *flag.Flag) { flags[f.Name] = true })
 
@@ -53,7 +53,7 @@ func TestToolSchema_PropertiesMatchFlagSet(t *testing.T) {
 func TestToolSchema_DefaultsMatchFlagSet(t *testing.T) {
 	var cfg Config
 	var jsonOutput, debug bool
-	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug, new(string))
+	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug, new(string), new(bool))
 	defs := map[string]string{}
 	fs.VisitAll(func(f *flag.Flag) { defs[f.Name] = f.DefValue })
 

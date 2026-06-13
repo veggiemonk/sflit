@@ -50,6 +50,11 @@ func toolSchemaJSON() []byte {
 					"description": "Print debug logs to stderr",
 					"default":     false,
 				},
+				"dry-run": map[string]any{
+					"type":        "boolean",
+					"description": "Plan mode only (requires -plan): validate and resolve the plan and print the preview — which declarations each sink would receive and how many would remain in the source — without writing any file. The preview is the same data the run's result reports; add -json for it as structured JSON. Using -dry-run without -plan is a usage error (exit 2).",
+					"default":     false,
+				},
 			},
 			"required": []string{"source", "sink"},
 			"anyOf": []map[string]any{
@@ -125,9 +130,10 @@ func toolSchemaJSON() []byte {
 			},
 		},
 		"analyze": map[string]any{
-			"command":        "sflit -analyze <file.go>",
+			"command":        "sflit -analyze <file.go> [-json]",
 			"description":    "Read-only structural map of a Go file for split planning (ADR-0003). Prints a go-api-style Markdown map to stdout and exits; no locks, no commit, AST only. One line per top-level declaration (exported AND unexported) with its @start,end line span, the package-level names it references (refs:, cohesion signal), and the imports it uses (uses:, advisory). Followed by Receivers, a Constraints list of move-blocking hazards (iota const blocks, init functions, file build constraints), and a Cycles list of mutually-recursive declarations that cannot be separated. Every signature round-trips to a selector key (strip receiver *, drop params), so the map names declarations directly. refs/uses are syntactic (no type checker): a shadowing local can mis-edge, and only bare names and receiver-self method calls resolve, so cross-type method cycles may be under-reported — they inform clustering, not correctness. Single .go file only for now; directory/package mode is planned. Exit codes match the mover: 0 success, 1 read/parse error, 2 usage error (missing target or directory).",
-			"data_direction": "Output is human-readable text (data flowing TO the LLM); there is no -json form. The plan an LLM writes back is strict JSON (data flowing FROM the LLM).",
+			"json":           "Add -json (sflit -analyze <file.go> -json) to emit the same map as machine-readable JSON: {file, package, lines, declarations:[{key, kind, name, receiver?, start, end, exported, refs, uses}], receivers, constraints, cycles}. Each declaration's \"key\" is byte-identical to the declKey the plan's keys selector consumes, so an agent can pipe analyze -json straight into a -plan without hand-transcribing names.",
+			"data_direction": "Markdown output is human-readable text (data flowing TO the LLM); -json emits the same facts for programmatic plan-building. The plan an LLM writes back is strict JSON (data flowing FROM the LLM).",
 			"example_output": "# analyze app.go\n\nmain — 1208 lines, 47 decls (12 exported, 35 unexported)\n\n## Declarations\n\napp.go, type App struct  @42,78  refs:keyMap,streamState\napp.go, method (App) View() string  @202,290  uses:lipgloss  refs:App.renderHeader,headerStyle\napp.go, const C  @10,14  iota-group:C,D\n\n## Constraints\n\niota   C,D @10,14  splitting the const block changes iota values\n\n## Cycles (cannot be separated)\n\nApp.Update ↔ App.handleKey",
 		},
 		"plan": map[string]any{
@@ -136,8 +142,10 @@ func toolSchemaJSON() []byte {
 			"format": map[string]any{
 				"source": "single source Go file (string, required)",
 				"move":   "plan-level move flag (bool, default false); copy and move cannot be mixed within one plan",
-				"splits": "ordered array of entries; each is {sink, <selector>} where <selector> is EXACTLY ONE of: regex (name pattern), receiver (type, optionally narrowed with regex), or keys (explicit declKeys list). keys is mutually exclusive with regex/receiver.",
+				"splits": "ordered array of entries; each is {sink, <selector>, header?} where <selector> is EXACTLY ONE of: regex (name pattern), receiver (type, optionally narrowed with regex), or keys (explicit declKeys list). keys is mutually exclusive with regex/receiver.",
+				"header": "optional per-entry string; when the sink is newly created, it becomes a one-line file comment (// <header>) before the package clause. Ignored when the sink already exists (existing file headers are left untouched).",
 			},
+			"dry_run": "Add the -dry-run flag (sflit -plan <file.json> -dry-run) to validate, resolve, and render the whole plan and print its preview — which declarations each sink would receive and how many remain in the source — WITHOUT writing any file. Add -json for the preview as structured JSON. This is the safe way to confirm a plan before the atomic commit.",
 			"selectors": map[string]string{
 				"regex":    "Same as -regex: name pattern over all top-level decls, grouped blocks narrowed.",
 				"receiver": "Same as -receiver: a type and its methods; add regex to restrict to matching methods.",
@@ -152,7 +160,7 @@ func toolSchemaJSON() []byte {
 					{"sink": "keys.go", "regex": "^key|^defaultKeyMap$"},
 					{"sink": "view.go", "receiver": "App", "regex": "^View$|^render"},
 					{"sink": "stream.go", "receiver": "StreamState"},
-					{"sink": "io.go", "keys": []string{"readConfig", "App.flush", "errClosed"}},
+					{"sink": "io.go", "keys": []string{"readConfig", "App.flush", "errClosed"}, "header": "io.go — config load + flush"},
 				},
 			},
 			"example_output": map[string]any{

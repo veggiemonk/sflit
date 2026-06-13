@@ -1,0 +1,49 @@
+# A same-directory split must set move:true. With move:false the plan is
+# rejected up front with a targeted hint naming the offending sink — not the
+# generic per-entry same-directory-copy rejection, and never by silently
+# inferring move (that would turn an omitted flag into a destructive delete).
+! exec sflit -plan samedir.json
+stderr 'sink a.go is in the source.s directory but move is false'
+stderr '"move": true'
+# Nothing written.
+! exists a.go
+cmp big.go big.go.orig
+
+# The hint fires before per-entry work, so it also covers -dry-run.
+! exec sflit -plan samedir.json -dry-run
+stderr 'move is false'
+! exists a.go
+
+# With move:true the same split is accepted.
+exec sflit -plan moveplan.json -json
+stdout '"sink": "a.go"'
+exists a.go
+
+-- big.go --
+package p
+
+func FilterA() {}
+
+func Other() {}
+-- big.go.orig --
+package p
+
+func FilterA() {}
+
+func Other() {}
+-- samedir.json --
+{
+  "source": "big.go",
+  "move": false,
+  "splits": [
+    { "sink": "a.go", "keys": ["FilterA"] }
+  ]
+}
+-- moveplan.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go", "keys": ["FilterA"] }
+  ]
+}

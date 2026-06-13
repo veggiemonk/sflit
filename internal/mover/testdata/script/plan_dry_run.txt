@@ -1,0 +1,60 @@
+# -plan -dry-run validates and previews the whole plan but writes nothing.
+
+# Human-readable preview (no -json): a header, one line per sink with the
+# declarations it would receive, and the remaining-declaration count.
+exec sflit -plan plan.json -dry-run
+stdout 'DRY RUN — no files written'
+stdout 'source: big.go \(move: true\)'
+stdout '→ a.go'
+stdout 'FilterA'
+stdout 'declarations remaining in source: 1'
+# Nothing was written: neither sink exists and the source is unchanged.
+! exists a.go
+cmp big.go big.go.orig
+
+# Same dry run with -json emits the structured preview (the run's result shape).
+exec sflit -plan plan.json -dry-run -json
+stdout '"sink": "a.go"'
+stdout '"matched":'
+stdout '"FilterA"'
+stdout '"declarations_remaining": 1'
+! exists a.go
+
+# A dry run still reports validation errors (and writes nothing): an unknown
+# key is the same exit-1 operation error as a real run.
+! exec sflit -plan badkey.json -dry-run
+stderr 'unknown key "Nope"'
+! exists a.go
+
+# -dry-run without -plan is a usage error (exit 2): it has no single-shot meaning.
+! exec sflit -source big.go -sink a.go -regex '^FilterA$' -dry-run
+stderr '-dry-run requires -plan'
+
+-- big.go --
+package p
+
+func FilterA() {}
+
+func Other() {}
+-- big.go.orig --
+package p
+
+func FilterA() {}
+
+func Other() {}
+-- plan.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go", "keys": ["FilterA"] }
+  ]
+}
+-- badkey.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go", "keys": ["Nope"] }
+  ]
+}

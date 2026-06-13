@@ -30,20 +30,30 @@ type planEntry struct {
 	sinkSnap  fileSnapshot
 }
 
+// validatePlanPreFlight runs the plan-level static checks that are invariant
+// across content-conflict retries and are shared between runPlan and
+// runPlanDryRun: shape validation, path-level disjointness, and the
+// same-directory copy guard (F3).
+func validatePlanPreFlight(plan Plan) error {
+	if err := plan.validate(); err != nil {
+		return err
+	}
+	if err := validatePlanSinks(plan); err != nil {
+		return err
+	}
+	if err := validatePlanMoveForSameDir(plan); err != nil {
+		return err
+	}
+	return nil
+}
+
 // runPlan executes a batch plan, re-running the whole pipeline on a commit-time
 // conflict up to the retry bound — the same optimistic-transaction contract as
 // single-shot Run. retries<=0 uses the default; the conflict surface spans all
 // N+1 pre-images, so a sibling write to any participating file retries the
 // entire plan (ADR-0002 §Consequences "retry amplification").
 func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) (PlanResult, error) {
-	if err := plan.validate(); err != nil {
-		return PlanResult{}, err
-	}
-	// Path-level disjointness depends only on the plan's paths (sink==source,
-	// duplicate sinks) — invariant across content-conflict retries — so it runs
-	// once here, before the retry loop, not on every runPlanOnce attempt. It
-	// reports usage errors (exit 2).
-	if err := validatePlanSinks(plan); err != nil {
+	if err := validatePlanPreFlight(plan); err != nil {
 		return PlanResult{}, err
 	}
 	if retries <= 0 {
@@ -52,7 +62,7 @@ func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) 
 	var err error
 	for attempt := 0; attempt <= retries; attempt++ {
 		var res PlanResult
-		res, err = runPlanOnce(plan, log, hookBeforeCommit)
+		res, err = runPlanOnce(plan, log, hookBeforeCommit, false)
 		if !errors.Is(err, errConflict) {
 			res.Attempts = attempt + 1
 			return res, err
@@ -64,12 +74,35 @@ func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) 
 	return PlanResult{Attempts: retries + 1}, fmt.Errorf("gave up after %d attempts: %w", retries+1, err)
 }
 
+// runPlanDryRun validates, resolves, and renders a plan exactly as runPlan
+// would, but skips hookBeforeCommit and the commit itself — nothing is written
+// to disk. It returns a populated PlanResult (Attempts=1) so callers can
+// inspect which declarations matched each sink and how many would remain in the
+// source, without side effects. A nil logger is handled gracefully.
+func runPlanDryRun(plan Plan, log *slog.Logger) (PlanResult, error) {
+	if log == nil {
+		log = slog.New(nopHandler{})
+	}
+	if err := validatePlanPreFlight(plan); err != nil {
+		return PlanResult{}, err
+	}
+	res, err := runPlanOnce(plan, log, nil, true)
+	if err != nil {
+		return PlanResult{}, err
+	}
+	res.Attempts = 1
+	return res, nil
+}
+
 // runPlanOnce is one optimistic attempt: parse the source once, resolve every
 // entry's selection against that one AST, validate each entry structurally plus
 // the plan-wide disjointness and stranded-ref checks, then — only after all
 // validation passes — apply every move to the source, render, and commit. A
 // validation failure leaves nothing written and the source AST untouched.
-func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func()) (PlanResult, error) {
+//
+// When dryRun is true, hookBeforeCommit and the commit are skipped: the
+// function returns the populated PlanResult without touching the filesystem.
+func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func(), dryRun bool) (PlanResult, error) {
 	fset, src, srcSnap, err := parseGoFile(plan.Source)
 	if err != nil {
 		return PlanResult{}, err
@@ -93,6 +126,7 @@ func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func()) (PlanResu
 		extracted := extractMatches(fset, src, matches)
 		op := buildRenderOp(fset, sinkFset, plan.Source, ps.Sink, src, origSink, extracted, plan.Move)
 		op.Selection = splitSelectionSummary(ps)
+		op.Header = ps.Header
 		// Structural checks per entry; the stranded-ref check is replaced by the
 		// plan-wide pass below (a sibling sink in the same package must not read
 		// as "staying behind").
@@ -151,18 +185,19 @@ func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func()) (PlanResu
 		splitResults[i] = PlanSplitResult{Sink: sinkPath, Matched: entries[i].keys}
 	}
 
-	if hookBeforeCommit != nil {
-		hookBeforeCommit()
-	}
-
-	if err := newPlanCommit(plan.Move, srcSnap, srcBytes, sinks).run(); err != nil {
-		return PlanResult{}, err
-	}
-	for _, s := range sinks {
-		log.Info("wrote file", "path", s.snap.path, "bytes", len(s.data))
-	}
-	if plan.Move {
-		log.Info("wrote file", "path", plan.Source, "bytes", len(srcBytes))
+	if !dryRun {
+		if hookBeforeCommit != nil {
+			hookBeforeCommit()
+		}
+		if err := newPlanCommit(plan.Move, srcSnap, srcBytes, sinks).run(); err != nil {
+			return PlanResult{}, err
+		}
+		for _, s := range sinks {
+			log.Info("wrote file", "path", s.snap.path, "bytes", len(s.data))
+		}
+		if plan.Move {
+			log.Info("wrote file", "path", plan.Source, "bytes", len(srcBytes))
+		}
 	}
 
 	return PlanResult{
@@ -183,11 +218,36 @@ func matchedKeys(matches []match) []string {
 	return keys
 }
 
-// planEntryErr attributes an entry-level error to its index and sink so the
-// orchestrator can fix one entry without re-deriving which selection misfired
-// (ADR-0002). %w preserves a wrapped UsageError's exit-2 class.
+// planEntryErr attributes an entry-level error to its 1-based index and sink
+// so the orchestrator can fix one entry without re-deriving which selection
+// misfired (ADR-0002). %w preserves a wrapped UsageError's exit-2 class.
 func planEntryErr(i int, sink string, err error) error {
-	return fmt.Errorf("plan entry %d (sink %s): %w", i, sink, err)
+	return fmt.Errorf("plan entry %d (sink %s): %w", i+1, sink, err)
+}
+
+// validatePlanMoveForSameDir checks that any sink sharing the source's
+// directory has move:true in the plan. A same-directory copy would duplicate
+// declarations (the source keeps them; the sink would add another copy), so
+// such a plan is a usage error (exit 2). This plan-level pre-check runs before
+// any per-entry content work and names the offending sink so the author can
+// fix the plan without guessing which entry triggered the rejection.
+func validatePlanMoveForSameDir(plan Plan) error {
+	if plan.Move {
+		return nil // move is fine for any directory
+	}
+	for _, ps := range plan.Splits {
+		same, err := sameDir(plan.Source, ps.Sink)
+		if err != nil {
+			return err
+		}
+		if same {
+			return usageError(fmt.Errorf(
+				"plan: sink %s is in the source's directory but move is false; a same-directory split must set \"move\": true (copy would duplicate the declarations)",
+				ps.Sink,
+			))
+		}
+	}
+	return nil
 }
 
 // validatePlanSinks enforces the path-level disjointness guarantees (ADR-0002
@@ -205,7 +265,7 @@ func validatePlanSinks(plan Plan) error {
 		if same {
 			return usageError(fmt.Errorf(
 				"plan entry %d: sink %s is the same file as the source %s; choose a different sink",
-				i, plan.Splits[i].Sink, plan.Source,
+				i+1, plan.Splits[i].Sink, plan.Source,
 			))
 		}
 		for j := i + 1; j < len(plan.Splits); j++ {
@@ -216,7 +276,7 @@ func validatePlanSinks(plan Plan) error {
 			if same {
 				return usageError(fmt.Errorf(
 					"plan entries %d and %d target the same sink %s; use one entry per sink and combine their selections",
-					i, j, plan.Splits[i].Sink,
+					i+1, j+1, plan.Splits[i].Sink,
 				))
 			}
 		}
@@ -234,7 +294,7 @@ func validatePlanKeysDisjoint(entries []planEntry) error {
 			if prev, ok := owner[k]; ok {
 				return usageError(fmt.Errorf(
 					"plan entries %d (sink %s) and %d (sink %s) both select %s; selections must be disjoint",
-					prev, entries[prev].ps.Sink, i, entries[i].ps.Sink, k,
+					prev+1, entries[prev].ps.Sink, i+1, entries[i].ps.Sink, k,
 				))
 			}
 			owner[k] = i
