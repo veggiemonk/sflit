@@ -18,13 +18,12 @@ install: ## Install to $GOPATH/bin
 test: ## Run tests
 	go test -race -count=1 -shuffle=on -timeout=10m ./...
 
-test-v: ## Run tests (verbose)
+testv: ## Run tests (verbose)
 	go test -race -count=1 -shuffle=on -timeout=10m -v ./...
 
 cover: ## Run tests with coverage report
 	go test -race -count=1 -shuffle=on -timeout=10m -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out
-	@rm -f coverage.out
 
 lint: vet ## Run all linters
 	golangci-lint run

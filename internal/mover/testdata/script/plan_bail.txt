@@ -1,0 +1,111 @@
+# Every plan-rejection path bails before writing anything.
+
+# Overlapping selections: both entries select FilterA (usage / exit 2).
+! exec sflit -plan overlap.json
+stderr 'both select FilterA'
+! exists keep_a.go
+
+# Duplicate sink across two entries.
+! exec sflit -plan dupsink.json
+stderr 'target the same sink'
+
+# A sink that is the source file.
+! exec sflit -plan sinksrc.json
+stderr 'same file as the source'
+
+# A keys entry naming a declaration that does not exist (operation error).
+! exec sflit -plan unknownkey.json
+stderr 'unknown key "Nope"'
+
+# Per-entry attribution: collisions/no-match name the entry and sink.
+! exec sflit -plan nomatch.json
+stderr 'plan entry 1 \(sink z.go\)'
+
+# Mixing keys with regex in one entry (selector-shape / exit 2).
+! exec sflit -plan mixed.json
+stderr 'mutually exclusive'
+
+# An entry with no selector at all.
+! exec sflit -plan noselector.json
+stderr 'needs one selector'
+
+# Strict decoding: an unknown field fails loudly.
+! exec sflit -plan unknownfield.json
+stderr 'unknown field|invalid JSON'
+
+# -plan cannot be combined with the single-shot selection flags.
+! exec sflit -plan overlap.json -source big.go
+stderr '-plan cannot be combined with -source'
+
+-- big.go --
+package p
+
+func FilterA() {}
+
+func FilterB() {}
+-- overlap.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "keep_a.go", "regex": "^Filter" },
+    { "sink": "keep_b.go", "regex": "FilterA" }
+  ]
+}
+-- dupsink.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go", "keys": ["FilterA"] },
+    { "sink": "a.go", "keys": ["FilterB"] }
+  ]
+}
+-- sinksrc.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "big.go", "keys": ["FilterA"] }
+  ]
+}
+-- unknownkey.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go", "keys": ["Nope"] }
+  ]
+}
+-- nomatch.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "z.go", "regex": "^DoesNotMatchAnything$" }
+  ]
+}
+-- mixed.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go", "keys": ["FilterA"], "regex": "^FilterB$" }
+  ]
+}
+-- noselector.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go" }
+  ]
+}
+-- unknownfield.json --
+{
+  "source": "big.go",
+  "moove": true,
+  "splits": [
+    { "sink": "a.go", "regex": "^FilterA$" }
+  ]
+}

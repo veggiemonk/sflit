@@ -1,0 +1,146 @@
+{
+  "receivers": {
+    "commit": [
+      "lockSnaps",
+      "checkInvariants",
+      "lockAll",
+      "verify",
+      "run"
+    ]
+  },
+  "file": "write.go",
+  "package": "mover",
+  "declarations": [
+    {
+      "key": "var errConflict",
+      "kind": "var",
+      "name": "errConflict",
+      "uses": [
+        "errors"
+      ],
+      "start": 23,
+      "end": 23,
+      "exported": false
+    },
+    {
+      "key": "type commit",
+      "kind": "type",
+      "name": "commit",
+      "refs": [
+        "commitEntry"
+      ],
+      "start": 51,
+      "end": 55,
+      "exported": false
+    },
+    {
+      "key": "commit.lockSnaps",
+      "kind": "method",
+      "name": "lockSnaps",
+      "receiver": "commit",
+      "start": 60,
+      "end": 66,
+      "exported": false
+    },
+    {
+      "key": "commit.checkInvariants",
+      "kind": "method",
+      "name": "checkInvariants",
+      "receiver": "commit",
+      "uses": [
+        "fmt"
+      ],
+      "start": 88,
+      "end": 107,
+      "exported": false
+    },
+    {
+      "key": "commit.lockAll",
+      "kind": "method",
+      "name": "lockAll",
+      "receiver": "commit",
+      "refs": [
+        "canonicalLockOrder",
+        "commit.lockSnaps"
+      ],
+      "uses": [
+        "fs",
+        "strings",
+        "os",
+        "filepath",
+        "fmt"
+      ],
+      "start": 127,
+      "end": 180,
+      "exported": false
+    },
+    {
+      "key": "canonicalLockOrder",
+      "kind": "func",
+      "name": "canonicalLockOrder",
+      "uses": [
+        "filepath",
+        "fmt",
+        "sort",
+        "strings",
+        "slices"
+      ],
+      "start": 199,
+      "end": 216,
+      "exported": false
+    },
+    {
+      "key": "commit.verify",
+      "kind": "method",
+      "name": "verify",
+      "receiver": "commit",
+      "refs": [
+        "commit.lockSnaps",
+        "errConflict"
+      ],
+      "uses": [
+        "slices",
+        "os",
+        "filepath",
+        "errors",
+        "fs",
+        "fmt",
+        "sha256"
+      ],
+      "start": 222,
+      "end": 239,
+      "exported": false
+    },
+    {
+      "key": "type commitEntry",
+      "kind": "type",
+      "name": "commitEntry",
+      "start": 247,
+      "end": 252,
+      "exported": false
+    },
+    {
+      "key": "commit.run",
+      "kind": "method",
+      "name": "run",
+      "receiver": "commit",
+      "refs": [
+        "commit.checkInvariants",
+        "commitEntry",
+        "commit.lockAll",
+        "commit.verify"
+      ],
+      "uses": [
+        "os",
+        "filepath",
+        "fs",
+        "fmt",
+        "strings"
+      ],
+      "start": 272,
+      "end": 390,
+      "exported": false
+    }
+  ],
+  "lines": 390
+}

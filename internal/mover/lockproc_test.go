@@ -41,7 +41,7 @@ func LockStressMain(iterations int, paths []string, stderr io.Writer) int {
 	for i, p := range paths {
 		snaps[i] = fileSnapshot{path: p}
 	}
-	c := commit{snaps: snaps}
+	c := lockCommit(snaps...)
 	for range iterations {
 		release, err := c.lockAll()
 		if err != nil {

@@ -1,0 +1,73 @@
+# -analyze <file> -json emits the structural map as machine-readable JSON so
+# tooling can build a -plan without hand-transcribing declKeys. Read-only.
+exec sflit -analyze app.go -json
+stdout '"package": "demo"'
+stdout '"key": "type App"'
+stdout '"key": "App.Update"'
+stdout '"kind": "method"'
+stdout '"receiver": "App"'
+stdout '"key": "newApp"'
+stdout '"key": "var prefix"'
+# The declaration key is byte-identical to the plan keys selector vocabulary,
+# which is the whole point of the round-trip.
+stdout '"key": "App.handleKey"'
+# Constraints and cycles are carried too.
+stdout '"cycles"'
+
+# analyze -json never writes: the source is byte-identical afterward.
+cmp app.go app.go.orig
+
+# --json is accepted as well, and so is the -analyze=file equals form.
+exec sflit -analyze=app.go --json
+stdout '"package": "demo"'
+
+# A bad trailing token (not -json) is a usage error (exit 2).
+! exec sflit -analyze app.go -bogus
+stderr 'usage: sflit -analyze <file.go> \[-json\]'
+
+# -json may also precede the target (flag-before-positional ordering).
+exec sflit -analyze -json app.go
+stdout '"package": "demo"'
+
+# -json with the target omitted is a usage error (exit 2), not a "no such
+# file -json" operation error — the flag must not be swallowed as the target.
+! exec sflit -analyze -json
+stderr 'usage: sflit -analyze <file.go> \[-json\]'
+
+# A directory with -json is still the not-yet-implemented usage error.
+mkdir sub
+! exec sflit -analyze sub -json
+stderr 'package \(directory\) mode is not yet implemented'
+
+-- app.go --
+package demo
+
+import "strings"
+
+type App struct {
+	name string
+}
+
+func (a App) Update() App { a.handleKey(); return a }
+
+func (a App) handleKey() { a.Update() }
+
+func newApp(n string) App { return App{name: n} }
+
+var prefix = strings.Repeat("-", 3)
+-- app.go.orig --
+package demo
+
+import "strings"
+
+type App struct {
+	name string
+}
+
+func (a App) Update() App { a.handleKey(); return a }
+
+func (a App) handleKey() { a.Update() }
+
+func newApp(n string) App { return App{name: n} }
+
+var prefix = strings.Repeat("-", 3)

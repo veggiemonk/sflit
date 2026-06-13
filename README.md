@@ -91,6 +91,9 @@ Flags:
                      concurrent movers on one file needs -retries >= N.
   -json              Print structured JSON result to stdout
   -debug             Print debug logs to stderr
+  -dry-run           Plan mode only: validate a -plan and print the preview
+                     (which decls each sink gets, how many remain) without
+                     writing. Add -json for the preview as JSON.
 
 Selection rules:
   -regex R              Any top-level decl whose name matches R — funcs,
@@ -167,6 +170,65 @@ Examples:
 
   # Reversal: moved a declaration and regret it? Swap source and sink to move it back
   sflit -source small.go -regex '^Filter' -sink big.go -move
+
+Analyze (read-only structural map for split planning):
+  sflit -analyze <file.go>
+      Print a go-api-style Markdown map of the file to stdout and exit.
+      Read-only: no locks, no commit, AST only. One line per top-level
+      declaration (exported AND unexported) carrying its @start,end line
+      span, the package-level names it references (refs:, the cohesion
+      signal for clustering), and the imports it uses (uses:, advisory).
+      Followed by a Receivers list, a Constraints list of move-blocking
+      hazards (iota const blocks, init functions, file build constraints),
+      and a Cycles list of mutually-recursive declarations. Every signature
+      round-trips to a selector key (strip receiver *, drop params), so the
+      map's lines name the declarations directly. refs/uses are resolved
+      syntactically (no type checker): a shadowing local can mis-edge, and
+      only bare names and receiver-self method calls resolve, so cross-type
+      method cycles may be under-reported. They inform clustering, not
+      correctness. Currently a single .go file only; directory/package mode
+      is planned.
+
+      Add -json (sflit -analyze <file.go> -json) for the same map as
+      machine-readable JSON — declarations with their exact declKeys,
+      receivers, constraints, and cycles — so tooling can build a -plan
+      without hand-transcribing names from the Markdown.
+
+Batch plan (apply N splits from one source in one atomic commit):
+  sflit -plan <file.json>   (or: sflit -plan -   to read from stdin)
+      Read a JSON plan and apply every split from one source in a single
+      process, committing all sinks plus the rewritten source as one
+      atomic N+1-file write. All selections are validated disjoint before
+      anything is written, so a half-applied split cannot exist on disk.
+      -plan is mutually exclusive with -source/-sink/-regex/-receiver/-move;
+      -retries/-json/-debug still apply (they describe the run, not the plan).
+      Add -dry-run to validate and preview the whole plan (matched per sink,
+      declarations remaining) without writing anything — the safe check
+      before the atomic commit.
+
+      Plan format (strict JSON; unknown fields are rejected with exit 2):
+        {
+          "source": "app.go",
+          "move": true,
+          "splits": [
+            { "sink": "keys.go",   "regex": "^key|^defaultKeyMap$" },
+            { "sink": "view.go",   "receiver": "App", "regex": "^View$|^render" },
+            { "sink": "stream.go", "receiver": "StreamState" },
+            { "sink": "io.go",     "keys": ["readConfig", "App.flush"],
+              "header": "io.go — config load + flush" }
+          ]
+        }
+
+      Each entry uses exactly one selector form: regex, receiver (optionally
+      with regex), or keys. The keys form takes an explicit list of declKeys
+      exactly as 'sflit -analyze' emits them (Foo, T.Foo, type T, var X,
+      const X) — the precise round-trip selector, with an exact "unknown key"
+      error when a name is stale. The optional "header" becomes a one-line
+      file comment on a newly-created sink (ignored if the sink already
+      exists). Selections must be disjoint, every sink must be unique, and no
+      sink may be the source; violations are one structured usage error
+      (exit 2). Per-entry errors are attributed as
+      "plan entry N (sink <path>): <message>" (entries numbered from 1).
 
 Other:
   -v, -version, --version  Print version information

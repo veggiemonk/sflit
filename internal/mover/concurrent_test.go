@@ -249,7 +249,7 @@ func TestConcurrentSameSink(t *testing.T) {
 // The fix: stat-under-lock inside the commit window, Chmod the temp, then
 // rename.
 //
-// The test calls commit.writePair directly (not via Run) so the goroutine
+// The test calls commit.run directly (not via Run) so the goroutine
 // enters writeTemp → lockAll without passing through the pre-commit hook
 // which fires before writeTemp. The sidecar is held externally so the
 // goroutine blocks after staging the temp (writeTemp done, stat done,
@@ -284,8 +284,7 @@ func TestCommitPicksModeUnderLock(t *testing.T) {
 		// Signal just before entering the commit so the main goroutine knows
 		// writeTemp has run and the temp already carries the pre-chmod mode.
 		close(blocked)
-		c := commit{snaps: []fileSnapshot{snap, sinkSnap}}
-		commitErr = c.writePair(src, []byte("new-src"), sink, []byte("new-sink"))
+		commitErr = newMoveCommit(snap, []byte("new-src"), sinkSnap, []byte("new-sink")).run()
 	}()
 
 	<-blocked
@@ -302,7 +301,7 @@ func TestCommitPicksModeUnderLock(t *testing.T) {
 	}
 	<-done
 	if commitErr != nil {
-		t.Fatalf("writePair: %v", commitErr)
+		t.Fatalf("run: %v", commitErr)
 	}
 
 	info, err := os.Stat(sink)
@@ -451,7 +450,7 @@ func waitForGlob(t *testing.T, pattern string) string {
 // the lock is still held makes removeCreatedDirTree fail ENOTEMPTY on the
 // sidecar and orphans the freshly created tree — the deferred release
 // unlinks the sidecar too late. The src sidecar is held externally so
-// writePair parks in lockAll after staging; deleting the staged sink temp
+// run parks in lockAll after staging; deleting the staged sink temp
 // out from under it makes the in-window chmod fail ENOENT and drives the
 // cleanup path. TestOrphanSinkDirCleanedOnFailure covers only the
 // verify-failure path.
@@ -473,11 +472,10 @@ func TestOrphanSinkDirCleanedOnChmodFailure(t *testing.T) {
 	var commitErr error
 	go func() {
 		defer close(done)
-		c := commit{snaps: []fileSnapshot{snap, {path: sink}}}
-		commitErr = c.writePair(src, []byte("new-src"), sink, []byte("new-sink"))
+		commitErr = newMoveCommit(snap, []byte("new-src"), fileSnapshot{path: sink}, []byte("new-sink")).run()
 	}()
 
-	// writePair stages temps before locking; the held src sidecar keeps it
+	// run stages temps before locking; the held src sidecar keeps it
 	// parked in lockAll, so the staged sink temp can be deleted race-free.
 	sinkTmp := waitForGlob(t, filepath.Join(dir, "sub", "new", "x.go.tmp*"))
 	if rmErr := os.Remove(sinkTmp); rmErr != nil {
@@ -502,7 +500,7 @@ func TestOrphanSinkDirCleanedOnChmodFailure(t *testing.T) {
 // failure must say what already committed — in move mode the declarations
 // now exist in both files and a bare chmod error gives no hint that a re-run
 // will collide on the sink. The old writePair had no failure point between
-// the two renames; the per-entry chmod under the lock introduced one. Same
+// the two renames; the per-entry chmod under the lock in run introduced one. Same
 // forced schedule as TestOrphanSinkDirCleanedOnChmodFailure, but deleting
 // the staged SRC temp so entry 1's chmod fails after entry 0 (sink) renamed.
 func TestWritePair_ChmodFailureNamesCommittedSink(t *testing.T) {
@@ -520,8 +518,7 @@ func TestWritePair_ChmodFailureNamesCommittedSink(t *testing.T) {
 	var commitErr error
 	go func() {
 		defer close(done)
-		c := commit{snaps: []fileSnapshot{snap, {path: sink}}}
-		commitErr = c.writePair(src, []byte("new-src"), sink, []byte("new-sink"))
+		commitErr = newMoveCommit(snap, []byte("new-src"), fileSnapshot{path: sink}, []byte("new-sink")).run()
 	}()
 
 	srcTmp := waitForGlob(t, filepath.Join(dir, "a.go.tmp*"))

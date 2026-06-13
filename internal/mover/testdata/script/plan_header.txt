@@ -1,0 +1,69 @@
+# A plan entry's optional "header" becomes a one-line file comment on a
+# newly-created sink, and is ignored when the sink already exists.
+
+# New sink: header is prepended before the package clause.
+exec sflit -plan newplan.json -json
+stdout '"sink": "beta.go"'
+exec gotypecheck src.go beta.go
+cmp beta.go expected_beta.go
+
+# Existing sink: the header is NOT injected (existing file headers are left
+# untouched). gamma.go already exists with its own header.
+exec sflit -plan existingplan.json -json
+cmp gamma.go expected_gamma.go
+
+# A multi-line header is rejected up front as a plan-shape error (exit 2),
+# not allowed to fail late as an opaque parse error from imports.Process. The
+# sink it targets must not be created.
+! exec sflit -plan badheaderplan.json -json
+stderr 'header must be a single line'
+! exists delta.go
+
+-- src.go --
+package demo
+
+func Alpha() int { return 1 }
+
+func Beta() int { return 2 }
+
+func Gamma() int { return 3 }
+-- gamma.go --
+// gamma.go — pre-existing header
+
+package demo
+-- expected_beta.go --
+// beta.go — the Beta half
+
+package demo
+
+func Beta() int { return 2 }
+-- expected_gamma.go --
+// gamma.go — pre-existing header
+
+package demo
+
+func Gamma() int { return 3 }
+-- newplan.json --
+{
+  "source": "src.go",
+  "move": true,
+  "splits": [
+    { "sink": "beta.go", "keys": ["Beta"], "header": "beta.go — the Beta half" }
+  ]
+}
+-- existingplan.json --
+{
+  "source": "src.go",
+  "move": true,
+  "splits": [
+    { "sink": "gamma.go", "keys": ["Gamma"], "header": "this header must be ignored" }
+  ]
+}
+-- badheaderplan.json --
+{
+  "source": "src.go",
+  "move": true,
+  "splits": [
+    { "sink": "delta.go", "keys": ["Beta"], "header": "line one\nline two" }
+  ]
+}

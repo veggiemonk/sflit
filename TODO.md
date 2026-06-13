@@ -2,6 +2,8 @@
 
 Deferred-work ledger. Items ordered by priority — top is next. When work cannot be completed (out of scope, blocked, needs a decision, deferred improvement), append an entry here. Never silently drop incomplete work.
 
+When an entry is fully resolved, **delete it** — do not leave it struck-through or marked RESOLVED. This file tracks only open work; git history and `CHANGELOG.md` hold the record of what shipped. If an entry is only partly resolved, trim it to the work that remains.
+
 Entry format:
 
 ```
@@ -14,12 +16,12 @@ Entry format:
 
 ---
 
-## Batch/plan mode (one invocation, N splits)
+## `analyze` package (directory) mode
 
-- **Kind:** deferred improvement.
-- **Context:** ADR-0001 (`docs/adr/0001-optimistic-concurrency-for-parallel-edits.md`) Option E: `sflit -plan plan.json` parses the source once, validates all selections are disjoint, writes every sink + source in one process. Contention-free by construction; most token-efficient shape for an orchestrator that pre-plans a whole split.
-- **Why deferred:** complementary to, not a substitute for, the optimistic-concurrency design — it doesn't cover independently fanned-out agents, which is the actual contention scenario. Builds on ADR-0001's commit atom (lock → verify hashes → rename, generalized from 2 files to N+1), so it must land after it. Needs its own plan-format design.
-- **Acceptance:** a plan file format is specified, `sflit -plan` applies N splits atomically with disjointness validation, testscript coverage exists, and `--tool-schema` documents it.
+- **Kind:** deferred improvement (single-file mode shipped 2026-06-13).
+- **Context:** ADR-0003 specifies `-analyze <target>` accepts a `.go` file **or** a directory/package; the per-line file prefix (`<file>, <sig> …`) already generalises both modes. Shipped this session: single-file mode only (`internal/mover/analyze.go`, `cycles.go`). A directory target currently returns a usage error ("package (directory) mode is not yet implemented"). Help and `--tool-schema` document the single-file scope.
+- **Why deferred:** single-file was the worked example and the lower-risk win; the handoff sanctioned single-file-first. Package mode has real design forks that deserve care, not slipping in: (1) **cross-file `refs:`** — the current resolver is `ast.Object`-based and file-local (parser resolves idents only within their own file), so package-mode cohesion edges between files would be **missed**; package mode needs a package-wide name set (the ADR's literal "match against the package-level name set" approach) instead of / in addition to the Obj walk. (2) **which files** — `_test.go` inclusion, multiple package names in one dir (`foo` vs `foo_test`, or a stray `package main`), parse-error tolerance. (3) **per-file build constraints** — the ADR's `build  probeLinux @1100` example is package-shaped (a decl is constrained via *its file*); single-file mode reports the file-level constraint once, package mode must attribute constraints per originating file/decl. (4) **header summary differs** (ADR §Consequences "two output modes to keep coherent") and large packages produce large maps (ADR revisit trigger: a scope/filter by file/receiver/exported-ness). (5) **`nodeID` uniqueness** — the cycle graph (`buildCyclesJSON`/`cyclesSection`) keys on `nodeID`, unique within one file but not across a package; package mode must guard two decls sharing a `nodeID` or it will misattribute cycle members (the shared `collectDeclFacts` walk carries `nodeID` first-class but does not yet enforce uniqueness).
+- **Acceptance:** `-analyze ./pkg` parses the package's files, renders one map with the file prefix load-bearing, resolves `refs:` package-wide, attributes build constraints per file, the header summary covers the package, help/schema/CHANGELOG document package mode, and golden + testscript coverage exists (a before/after-split diff stays a cheap correctness check).
 
 ## Wire CHANGELOG.md into the release workflow
 
@@ -40,16 +42,10 @@ Entry format:
 
 - **Kind:** deferred improvement (decided: take the dependency).
 - **Decision (2026-06-12):** add `golang.org/x/text/unicode/norm`, NFC-normalize the lock-sort key, and extend the `lockAll` `os.SameFile` dedup probe to normalization-equal runs. An indefinite hang of an unattended agent is the failure mode ADR-0001 exists to prevent; binary-size cost of the NFC tables is accepted. Fix the false "one global total order" comment as part of the change.
+- **Also (added 2026-06-13):** `pathFoldKey` (`internal/mover/validate.go`) now case-folds the not-yet-existing remainder of a path for the three plan-mode path-identity guards (`sameFile`, `commit.checkInvariants`, `dirIdentity`). It shares the **same** NFC blind spot — NFC/NFD spellings of one not-yet-created sink fold unequal, so two such sinks could still slip past the duplicate-write guard and clobber one inode at commit (data-correctness blind spot, not just the lock hang). The NFC fix here is the same fold; when this lands, route `pathFoldKey`'s remainder through `norm.NFC` too and add a regression test pinning NFC/NFD-aliased new sinks as a duplicate. The `pathFoldKey`/`dirIdentity` doc comments point here.
 - **Context:** `canonicalLockOrder` (`internal/mover/write.go`) sorts by `(strings.ToLower(abs), abs)`. APFS is normalization-insensitive: NFC and NFD spellings of `café.go` name the same file but are neither exact-equal (no `slices.Compact` dedup) nor `EqualFold`-equal (the `lockAll` `os.SameFile` probe never fires). Demonstrated in the 2026-06-12 verification review: with a third path sorting between the two encodings, two processes lock the same pair in opposite orders and block forever in untimed flock — the same family the case-folding fix closed. The `write.go` comment "gives one global total order on every platform" is false on normalization-insensitive volumes.
 - **Why deferred:** a correct shared fold needs Unicode normalization (`golang.org/x/text/unicode/norm`) — a new dependency, and copying NFC tables is not realistic. Scenario requires non-ASCII filenames reaching two concurrent runs in opposite spellings; consequence is a hang (kill releases flock; no data loss).
 - **Acceptance:** lock-sort key and dedup probe are normalization-aware; a regression test pins identical lock order for NFC/NFD spellings; the `canonicalLockOrder` comment is corrected.
-
-## Make written-implies-locked+verified structural in the commit atom
-
-- **Kind:** deferred improvement.
-- **Context:** the commit atom is three parallel lists synced only by call-site convention: `commit.snaps` (locked+verified), `commit.verifyOnly` (verified), and `runCommitWindow`'s entries (written). Nothing checks entries ⊆ snaps — a mismatched call site writes a file outside the ADR-0001 lock+hash atom with no signal. `runOnce` (`internal/mover/mover.go`) also branches twice on `!cfg.Move` (commit construction, then writeSingle/writePair choice). Confirmed workable in the 2026-06-12 verification review: fold `fileSnapshot` into `commitEntry` (locks/verify derived from entries; `verifyOnly` stays a separate lock-free list), collapsing the duplicated branch.
-- **Why deferred:** structural refactor of the commit seam; batch/plan mode (above) generalizes the same atom to N+1 entries and should land on the folded shape — do it as that work's first step.
-- **Acceptance:** a written path that lacks a snapshot is impossible by construction (or fails loudly); `runOnce` classifies move-vs-copy once; full suite green.
 
 ## Commit-seam and validation cleanups (2026-06-12 verification review)
 
@@ -57,6 +53,7 @@ Entry format:
 - **Context:** three confirmed duplications. (1) `lockAll`'s case-alias probe (`internal/mover/write.go`) re-opens the sidecar with flags/mode copy-pasted from `acquireFileLockInfo`, synced only by a nolint comment; a `sidecarAlreadyHeld` helper belongs in `lock.go` (which already hosts `acquireFileLockInfo` for this caller) and flattens the 6-deep probe nesting. (2) `validateImportAliases` Direction A hand-rolls package-level name extraction — a near-verbatim copy of `collisionKeys` that already diverges on blank handling — and Direction B filters methods by sniffing `strings.Contains(k, ".")` on the serialized key format; Direction A should consume `collisionKeys` (behavior-identical, verified) with a structural method filter. (3) the named-imports collection loop is copy-pasted at `validate.go` ×2 and `render.go` (`carryNamedImports`) — one `sourceNamedImports(f *ast.File)` helper; render's doc comment explicitly relies on validation mirroring its predicate.
 - **Why deferred:** quality-only; out of scope for the verification pass that confirmed them.
 - **Acceptance:** one sidecar-open site, one package-level-name rule, one named-imports predicate; full suite green.
+- **`analyze` adds four more duplications of the same shape (2026-06-13 code review of ADR-0003 impl):** (4) `collectFacts` (`internal/mover/analyze.go`) rebuilds the top-level decl-node set (`FuncDecl` + non-import `GenDecl` specs) that `validateNoStrandedRefs` builds at `validate.go:509` — extract `topLevelDeclSet(*ast.File) map[any]bool`. (5) `genDeclValueNames` duplicates the `ValueSpec`-name loop in `collisionKeys` (`validate.go:81`, with the same `_` skip) — extract `valueSpecNames`. (6) `constraintsSection`'s build-constraint scan re-walks `file.Comments` calling `isBuildConstraintLine`, mirroring `buildConstraintLinesFromAST` (`edge_cases.go:9`) — analyze additionally needs the comment's *line number*, so either widen that helper to return positions or share the predicate. (7) `collectFacts`'s import-local-name computation (alias or `path.Base`) is the implicit-name variant the "one `sourceNamedImports`" goal (item 3) must now also cover. Fold these into the same consolidation pass.
 
 ## New sink could inherit the source's build constraints instead of rejecting
 
@@ -65,13 +62,6 @@ Entry format:
 - **Context:** `validateBuildConstraints` rejects moving from a build-constrained source into a *new* sink ("new sink without matching constraints"), pinned by `TestValidate_NewSinkRejectsBuildConstrainedSource`. But sflit writes the new sink from scratch — it could copy the source's `//go:build` lines into it and proceed, which is almost always what the user wants when splitting a `_linux.go` file.
 - **Why deferred:** behavior change to a released rejection; interacts with filename-implied constraints (`_linux.go`, `_test.go` suffixes) which the constraint-line copy would not cover. Surfaced while pinning the branch in the test-improvement batch; the pin records current behavior, not desired behavior.
 - **Acceptance:** new sinks receive the source's constraint lines, the rejection branch only fires for existing sinks, filename-implied constraint mismatches are rejected with a red test per direction, help/schema/CHANGELOG updated, golden refreshed.
-
-## Unify applyMove's travel classification with Plan.travelSet
-
-- **Kind:** deferred improvement.
-- **Context:** the 2026-06-12 cleanup batch extracted `Plan.travelSet()` (plan.go) and `validateNoStrandedRefs` now consumes it, but `applyMove` still runs its own index-based classification loop: `trimValueSpec` needs positional indices into `ValueSpec.Names`/`Values`, while `travelSet` returns name-keyed maps. The classification switch (`e.Origin == nil` / `o.Names == nil` / narrowed) therefore still exists in two shapes.
-- **Why deferred:** full unification means reworking `applyMove`'s drop bookkeeping around indices derived from the shared helper; ADR-0001's batch mode will rework `applyMove` anyway — do both in one pass.
-- **Acceptance:** one classification switch; `applyMove` derives its index maps from the shared helper (or the helper returns indices); full suite stays green.
 
 ## Remaining findings from the 2026-06 multi-agent quality review
 

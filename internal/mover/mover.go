@@ -43,6 +43,7 @@
 package mover
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -51,6 +52,8 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 
 	"github.com/veggiemonk/sflit/internal/version"
 )
@@ -130,29 +133,20 @@ func runOnce(cfg Config) (Result, error) {
 	if cfg.testHookBeforeCommit != nil {
 		cfg.testHookBeforeCommit()
 	}
-	// On copy, only the sink is locked and written; the source pre-image is
-	// verified lock-free (ADR-0001 Amendment 2). On move, both are locked and
-	// written.
-	var com commit
-	if !cfg.Move {
-		com = commit{
-			snaps:      []fileSnapshot{sinkSnap},
-			verifyOnly: []fileSnapshot{srcSnap},
-		}
-	} else {
-		com = commit{snaps: []fileSnapshot{srcSnap, sinkSnap}}
-	}
-	// On copy, only write the sink.
-	if !cfg.Move {
-		if err := com.writeSingle(cfg.Sink, sinkBytes); err != nil {
-			return Result{}, fmt.Errorf("write sink %s: %w", cfg.Sink, err)
-		}
-		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
-	} else {
-		if err := com.writePair(cfg.Source, srcBytes, cfg.Sink, sinkBytes); err != nil {
+	// On move, both source and sink are locked, verified, and written. On copy,
+	// only the sink is locked and written; the source pre-image is verified
+	// lock-free (ADR-0001 Amendment 2). Each entry carries its own snapshot, so
+	// "written" implies "locked+verified" by construction (ADR-0002 fold).
+	if cfg.Move {
+		if err := newMoveCommit(srcSnap, srcBytes, sinkSnap, sinkBytes).run(); err != nil {
 			return Result{}, err
 		}
 		log.Info("wrote file", "path", cfg.Source, "bytes", len(srcBytes))
+		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
+	} else {
+		if err := newCopyCommit(srcSnap, sinkSnap, sinkBytes).run(); err != nil {
+			return Result{}, fmt.Errorf("write sink %s: %w", cfg.Sink, err)
+		}
 		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
 	}
 
@@ -187,7 +181,7 @@ func countNonImportDecls(decls []ast.Decl) int {
 // cliFlagSet builds sflit's flag set, bound to cfg and the CLI-only output
 // toggles. extraction from RunCLI so the drift tests can cross-check the
 // tool schema against the real flags instead of a copy of them.
-func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool) *flag.FlagSet {
+func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool, planPath *string, dryRun *bool) *flag.FlagSet {
 	fs := flag.NewFlagSet("sflit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { printHelp(stderr) }
@@ -195,6 +189,18 @@ func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool) *flag.Fl
 	fs.StringVar(&cfg.Sink, "sink", "", "sink Go file")
 	fs.StringVar(&cfg.Regex, "regex", "", "name regex")
 	fs.StringVar(&cfg.Receiver, "receiver", "", "receiver type name")
+	fs.StringVar(
+		planPath,
+		"plan",
+		"",
+		"JSON batch plan file (or - for stdin); mutually exclusive with the single-shot flags",
+	)
+	fs.BoolVar(
+		dryRun,
+		"dry-run",
+		false,
+		"validate a -plan and print the preview (matched/remaining) without writing; plan mode only",
+	)
 	fs.BoolVar(&cfg.Move, "move", false, "delete matched decls from source")
 	fs.IntVar(
 		&cfg.Retries,
@@ -209,7 +215,7 @@ func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool) *flag.Fl
 
 // RunCLI is the entry point used by main.go and by the testscript harness.
 // It parses args from scratch (not via the global flag set).
-func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int {
+func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
 	// Handle help before flag parsing.
 	if len(args) == 0 {
 		printHelp(stderr)
@@ -228,11 +234,62 @@ func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int 
 		_, _ = io.WriteString(stdout, "\n")
 		return 0
 	}
+	// -analyze is the read-only structural map (ADR-0003): no locks, no
+	// commit, output is text to stdout (data flowing to the LLM). It takes
+	// exactly one target and shares the 0/1/2 exit-code contract. Both the
+	// space form (-analyze x.go) and Go's equals form (-analyze=x.go) are
+	// accepted, in -analyze and --analyze spellings. An optional trailing
+	// -json/--json switches the map to the machine-readable form
+	// (analyzeTargetJSON) so tooling can pipe analyze→plan without
+	// hand-transcribing declKeys; any other trailing token is a usage error.
+	if eqTarget, rest, ok := analyzeArg(args); ok {
+		jsonMap := false
+		target := eqTarget
+		targetSet := eqTarget != ""
+		badArg := false
+		for _, a := range rest {
+			if a == "-json" || a == "--json" {
+				jsonMap = true
+				continue
+			}
+			if targetSet {
+				badArg = true // a second positional (or eqTarget + a positional)
+				continue
+			}
+			target, targetSet = a, true
+		}
+		if !targetSet || badArg {
+			_, _ = fmt.Fprintln(stderr, "sflit: usage: sflit -analyze <file.go> [-json]")
+			return 2
+		}
+		analyze := analyzeTarget
+		if jsonMap {
+			analyze = analyzeTargetJSON
+		}
+		out, err := analyze(target)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "sflit:", err)
+			var usageErr UsageError
+			if errors.As(err, &usageErr) {
+				return 2
+			}
+			return 1
+		}
+		_, _ = io.WriteString(stdout, out)
+		if jsonMap {
+			// analyzeTargetJSON returns no trailing newline; add one so the
+			// JSON map ends cleanly on a terminal and in a pipe.
+			_, _ = io.WriteString(stdout, "\n")
+		}
+		return 0
+	}
 
 	var cfg Config
 	var jsonOutput bool
 	var debug bool
-	fs := cliFlagSet(stderr, &cfg, &jsonOutput, &debug)
+	var planPath string
+	var dryRun bool
+	fs := cliFlagSet(stderr, &cfg, &jsonOutput, &debug, &planPath, &dryRun)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -247,9 +304,37 @@ func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int 
 		)
 		return 2
 	}
+	var logger *slog.Logger
 	if debug {
-		cfg.Logger = slog.New(slog.NewTextHandler(stderr, nil))
+		logger = slog.New(slog.NewTextHandler(stderr, nil))
+		cfg.Logger = logger
 	}
+
+	// -dry-run is a plan-mode affordance: it previews which declarations each
+	// sink would receive (and how many remain in the source) without writing.
+	// It has no single-shot meaning, so requiring -plan keeps the contract
+	// sharp rather than silently ignoring the flag.
+	if dryRun && !planSet(fs) {
+		_, _ = fmt.Fprintln(stderr, "sflit: -dry-run requires -plan (it previews a batch plan without writing)")
+		return 2
+	}
+
+	// Batch (plan) mode is dispatched here, after parsing, because -plan is a
+	// normal flag (it reads a file/stdin, unlike -analyze). It is mutually
+	// exclusive with the single-shot selection flags: a plan carries its own
+	// source/sink/selectors, so mixing the two is a usage error (exit 2).
+	if planSet(fs) {
+		if conflict := planFlagConflict(fs); conflict != "" {
+			_, _ = fmt.Fprintf(
+				stderr,
+				"sflit: -plan cannot be combined with -%s; the plan carries source, sinks, and selectors\n",
+				conflict,
+			)
+			return 2
+		}
+		return runPlanCLI(planPath, cfg.Retries, logger, stdin, stdout, stderr, jsonOutput, dryRun)
+	}
+
 	res, err := Run(cfg)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "sflit:", err)
@@ -265,4 +350,106 @@ func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int 
 		_ = enc.Encode(res)
 	}
 	return 0
+}
+
+// planSet reports whether -plan was passed (a non-empty default would make a
+// value check ambiguous, so the set-ness is read from fs.Visit).
+func planSet(fs *flag.FlagSet) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "plan" {
+			set = true
+		}
+	})
+	return set
+}
+
+// planFlagConflict returns the name of the first single-shot flag that was
+// passed alongside -plan, or "" if none. fs.Visit walks set flags in
+// lexicographic order, so the reported conflict is deterministic.
+func planFlagConflict(fs *flag.FlagSet) string {
+	conflict := ""
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "source", "sink", "regex", "receiver", "move":
+			if conflict == "" {
+				conflict = f.Name
+			}
+		}
+	})
+	return conflict
+}
+
+// runPlanCLI reads, decodes, and executes a batch plan, mapping errors to the
+// shared exit-code contract: a malformed plan (bad JSON, unknown field,
+// selector-shape, disjointness) is a usage error (exit 2); a read failure or
+// an operation failure (no match, collision, conflict exhausted) is exit 1.
+func runPlanCLI(
+	planPath string,
+	retries int,
+	logger *slog.Logger,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	jsonOutput bool,
+	dryRun bool,
+) int {
+	var r io.Reader
+	if planPath == "-" {
+		r = stdin
+	} else {
+		data, err := os.ReadFile(filepath.Clean(planPath))
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "sflit:", err)
+			return 1
+		}
+		r = bytes.NewReader(data)
+	}
+	plan, err := decodePlan(r)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "sflit:", err)
+		return 2
+	}
+	if logger == nil {
+		logger = slog.New(nopHandler{})
+	}
+	// -dry-run validates + resolves + renders the plan but writes nothing; its
+	// PlanResult (matched per sink + declarations_remaining) is the preview.
+	run := func() (PlanResult, error) { return runPlan(plan, retries, logger, nil) }
+	if dryRun {
+		run = func() (PlanResult, error) { return runPlanDryRun(plan, logger) }
+	}
+	res, err := run()
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "sflit:", err)
+		var usageErr UsageError
+		if errors.As(err, &usageErr) {
+			return 2
+		}
+		return 1
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+	} else if dryRun {
+		// Without -json, a dry run still has to show its preview — that is the
+		// whole point of the flag — so render a concise human-readable summary.
+		printPlanDryRun(stdout, res)
+	}
+	return 0
+}
+
+// printPlanDryRun writes a human-readable preview of a dry-run plan: one line
+// per sink with the declarations it would receive, then the move mode and how
+// many declarations would remain in the source. It names no file as written
+// because a dry run writes nothing.
+func printPlanDryRun(w io.Writer, res PlanResult) {
+	_, _ = fmt.Fprintf(w, "DRY RUN — no files written\n\nsource: %s (move: %t)\n", res.Source, res.Move)
+	for _, s := range res.Splits {
+		_, _ = fmt.Fprintf(w, "  → %s\n", s.Sink)
+		for _, k := range s.Matched {
+			_, _ = fmt.Fprintf(w, "      %s\n", k)
+		}
+	}
+	_, _ = fmt.Fprintf(w, "\ndeclarations remaining in source: %d\n", res.DeclarationsRemaining)
 }

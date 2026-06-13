@@ -54,6 +54,57 @@ func TestRunCLI_UsageErrorsExit2(t *testing.T) {
 	}
 }
 
+// TestRunCLI_PlanMode pins the -plan dispatch's exit-code contract: a flag
+// conflict and a malformed plan are usage errors (exit 2), a missing plan file
+// is an operation error (exit 1), and a well-formed plan succeeds (exit 0).
+func TestRunCLI_PlanMode(t *testing.T) {
+	dir := t.TempDir()
+	writeFileForCLITest(t, filepath.Join(dir, "big.go"), "package p\n\nfunc FilterA() {}\n\nfunc Other() {}\n")
+	writeFileForCLITest(t, filepath.Join(dir, "plan.json"),
+		`{"source":"big.go","move":true,"splits":[{"sink":"a.go","regex":"^FilterA$"}]}`)
+	t.Chdir(dir)
+
+	tests := []struct {
+		name  string
+		stdin string
+		errOn string
+		args  []string
+		want  int
+	}{
+		{
+			name:  "flag conflict",
+			args:  []string{"-plan", "plan.json", "-move"},
+			want:  2,
+			errOn: "cannot be combined with -move",
+		},
+		{name: "malformed stdin", args: []string{"-plan", "-"}, stdin: "{not json", want: 2},
+		{
+			name:  "unknown field",
+			args:  []string{"-plan", "-"},
+			stdin: `{"source":"big.go","nope":1,"splits":[]}`,
+			want:  2,
+			errOn: "unknown field",
+		},
+		{name: "missing plan file", args: []string{"-plan", "absent.json"}, want: 1},
+		{name: "ok", args: []string{"-plan", "plan.json", "-json"}, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			got := RunCLI(tt.args, strings.NewReader(tt.stdin), &stdout, &stderr)
+			if got != tt.want {
+				t.Fatalf("exit = %d, want %d; stderr:\n%s", got, tt.want, stderr.String())
+			}
+			if tt.errOn != "" && !strings.Contains(stderr.String(), tt.errOn) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tt.errOn)
+			}
+			if tt.want != 0 && stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty on failure", stdout.String())
+			}
+		})
+	}
+}
+
 func TestRunCLI_VersionFlags(t *testing.T) {
 	for _, args := range [][]string{{"-v"}, {"-version"}, {"--version"}} {
 		t.Run(args[0], func(t *testing.T) {

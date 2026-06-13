@@ -125,18 +125,41 @@ func selectionSummary(cfg Config) string {
 
 // validateRenderOp checks invariants before any file is written. origSink is the
 // sink file as loaded from disk (may be nil); origSrc is the source file.
+//
+// It is the single-shot composition: every structural check
+// ([validateRenderOpStructural]) followed by the file-local stranded-reference
+// check ([validateNoStrandedRefs]). Batch (plan) mode runs the structural
+// checks per entry but replaces the per-entry stranded check with one
+// cross-entry pass ([validatePlanStrandedRefs]), because the single-entry
+// check treats a declaration moving to a sibling sink as "staying behind" and
+// would false-positive when two sinks share one destination package.
 func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
+	same, err := validateRenderOpStructural(op, origSink, origSrc)
+	if err != nil {
+		return err
+	}
+	return validateNoStrandedRefs(op, same)
+}
+
+// validateRenderOpStructural runs every pre-write invariant except the
+// stranded-reference check: empty selection, package match, file identity,
+// same-directory copy, per-file role guards, directives, build constraints,
+// import-alias collisions, and package-namespace collisions. It returns the
+// precomputed sameDir result so the caller can thread it into the stranded
+// check without a second stat. Splitting this out lets plan mode reuse the
+// structural checks per entry while running a single cross-entry stranded pass.
+func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) (sameDirResult bool, err error) {
 	// Empty selection: op's sink has no decls appended beyond the original.
 	if len(op.SinkFile.Decls) == op.OrigSinkDeclCount {
 		selection := op.Selection
 		if selection == "" {
 			selection = "selection criteria"
 		}
-		return fmt.Errorf("no declarations matched in %s for %s", op.SrcPath, selection)
+		return false, fmt.Errorf("no declarations matched in %s for %s", op.SrcPath, selection)
 	}
 	// Package mismatch.
 	if origSink != nil && origSink.Name.Name != origSrc.Name.Name {
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"sink %s has package %q, but source %s has package %q",
 			op.SinkPath, origSink.Name.Name, op.SrcPath, origSrc.Name.Name,
 		)
@@ -148,10 +171,10 @@ func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
 	// mode-specific checks below.
 	sameF, err := sameFile(op.SrcPath, op.SinkPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if sameF {
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"source %s and sink %s are the same file: a file cannot be its own sink; choose a different sink",
 			op.SrcPath,
 			op.SinkPath,
@@ -161,14 +184,14 @@ func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
 	// validateDirectives and validateNoStrandedRefs to avoid redundant calls.
 	same, err := sameDir(op.SrcPath, op.SinkPath)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Same-directory copy: the source keeps every selected declaration, so a
 	// sink in the same directory (same package) would gain duplicates and the
 	// package would no longer compile. Copying is only valid into a different
 	// directory (same package name, different package).
 	if !op.Move && same {
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use -move to move them, or copy into a different directory",
 			op.SrcPath,
 			op.SinkPath,
@@ -190,55 +213,52 @@ func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
 	for _, r := range roles {
 		if ast.IsGenerated(r.file) {
 			if r.role == "source" {
-				return fmt.Errorf(
+				return false, fmt.Errorf(
 					"cannot %s declarations out of generated file %s: generated files should be changed at the generator source",
 					op.opVerb(),
 					r.path,
 				)
 			}
-			return fmt.Errorf(
+			return false, fmt.Errorf(
 				"cannot write to generated file %s: generated files should be changed at the generator source",
 				r.path,
 			)
 		}
 		if fileImportsC(r.file) {
 			if r.role == "source" {
-				return fmt.Errorf(
+				return false, fmt.Errorf(
 					"cannot %s declarations out of cgo file %s: import \"C\" and its preamble are file-sensitive",
 					op.opVerb(),
 					r.path,
 				)
 			}
-			return fmt.Errorf(
+			return false, fmt.Errorf(
 				"cannot write to cgo file %s: import \"C\" and its preamble are file-sensitive",
 				r.path,
 			)
 		}
 		if fileHasDotImport(r.file) {
 			if r.role == "source" {
-				return fmt.Errorf(
+				return false, fmt.Errorf(
 					"cannot %s declarations out of %s: source has dot imports, which obscure dependencies; refactor to qualified imports first",
 					op.opVerb(),
 					r.path,
 				)
 			}
-			return fmt.Errorf(
+			return false, fmt.Errorf(
 				"cannot write to %s: sink has dot imports, which obscure dependencies and defeat collision detection; refactor to qualified imports first",
 				r.path,
 			)
 		}
 	}
 	if err := validateDirectives(op, same); err != nil {
-		return err
+		return false, err
 	}
 	if err := validateBuildConstraints(op); err != nil {
-		return err
+		return false, err
 	}
 	if err := validateImportAliases(op, origSink, origSrc); err != nil {
-		return err
-	}
-	if err := validateNoStrandedRefs(op, same); err != nil {
-		return err
+		return false, err
 	}
 	// Collisions: Go package-namespace keys from the appended tail against keys
 	// from the pre-existing head. This prevents writing invalid Go such as a
@@ -252,7 +272,7 @@ func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
 	for i := op.OrigSinkDeclCount; i < len(op.SinkFile.Decls); i++ {
 		for _, k := range collisionKeys(op.SinkFile.Decls[i]) {
 			if existing[k] {
-				return fmt.Errorf(
+				return false, fmt.Errorf(
 					"cannot write to %s: declaration %s already exists in sink",
 					op.SinkPath,
 					k,
@@ -260,7 +280,7 @@ func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
 			}
 		}
 	}
-	return nil
+	return same, nil
 }
 
 // validateDirectives rejects cross-directory operations on declarations
@@ -293,14 +313,61 @@ func validateDirectives(op renderOp, sameDirHint bool) error {
 	)
 }
 
+// pathFoldKey returns a comparison key for path that folds case the same way
+// the lock layer does (canonicalLockOrder in write.go uses strings.ToLower),
+// so a path-identity guard agrees with the lock ordering on which spellings
+// name one file. It is the single canonicalization shared by the three
+// path-identity guards that must catch a NOT-YET-EXISTING aliased target —
+// where there is no inode to os.SameFile against (sameFile, checkInvariants,
+// dirIdentity).
+//
+// To stay precise on the existing portion of the path it resolves the longest
+// existing ancestor (filepath.EvalSymlinks, which follows symlinks and merges
+// case/normalization aliases that the volume already collapsed), then appends
+// the cleaned, case-folded remainder that does not exist yet. ToLower is not
+// APFS's exact folding, but — exactly as canonicalLockOrder documents — any
+// fold every process computes identically yields a consistent key; exactness
+// is irrelevant for agreeing with the lock layer. (Unicode-normalization
+// aliases of the not-yet-existing remainder remain the documented blind spot
+// shared with canonicalLockOrder; see TODO.md.)
+func pathFoldKey(path string) string {
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	// Find the longest existing ancestor; EvalSymlinks canonicalizes it.
+	existing := abs
+	var remainder string
+	for {
+		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
+			if remainder == "" {
+				return strings.ToLower(resolved)
+			}
+			return strings.ToLower(filepath.Join(resolved, remainder))
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			break // reached root; nothing resolved
+		}
+		remainder = filepath.Join(filepath.Base(existing), remainder)
+		existing = parent
+	}
+	return strings.ToLower(abs)
+}
+
 // sameFile reports whether the source and sink paths name one file.
 // Byte-equal cleaned absolute paths match without touching the filesystem;
-// otherwise both paths are stat-ed so that case-aliased spellings on a
-// case-insensitive volume, normalization aliases, and hardlinks compare
-// equal via os.SameFile. A sink that cannot be stat-ed (typically: it does
-// not exist yet) cannot be the already-parsed source; the source is stat-ed
-// only after the sink resolves, so the unit-test convention of placeholder
-// paths never reaches it.
+// otherwise the sink is stat-ed. When the sink EXISTS, identity is decided by
+// os.SameFile (inode), so case-aliased spellings and hardlinks on a
+// case-insensitive volume compare equal, while two genuinely distinct files
+// that merely fold to one key on a case-SENSITIVE volume (e.g. Handler.go and
+// handler.go, both present) are correctly reported as different — the inode is
+// the ground truth when it exists. Only when the sink does NOT exist yet (no
+// inode to compare) does it fall back to the case-folded key (pathFoldKey, the
+// same fold the lock layer uses): without it, two aliased new spellings would
+// both pass and clobber one inode at commit. The source is stat-ed only after
+// the sink resolves, so the unit-test convention of placeholder paths never
+// reaches it.
 func sameFile(source, sink string) (bool, error) {
 	src, err := filepath.Abs(filepath.Clean(source))
 	if err != nil {
@@ -315,7 +382,11 @@ func sameFile(source, sink string) (bool, error) {
 	}
 	sinkInfo, err := os.Stat(snk)
 	if err != nil {
-		return false, nil //nolint:nilerr // a sink that cannot be stat-ed cannot be the existing source
+		// A sink that does not exist yet has no inode to os.SameFile against,
+		// so fall back to the case-folded key: it catches an aliased
+		// not-yet-existing target before commit would clobber one inode.
+		//nolint:nilerr // a missing sink is expected, not an error: fold-key decides
+		return pathFoldKey(source) == pathFoldKey(sink), nil
 	}
 	srcInfo, err := os.Stat(src)
 	if err != nil {

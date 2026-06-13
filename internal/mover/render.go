@@ -21,23 +21,54 @@ import (
 // boundaries — that bleed is what made comments from a moved decl land
 // before existing sink decls in the shared-fset prototype.
 func renderFiles(op renderOp) ([]byte, []byte, error) {
+	srcBytes, err := renderSource(op)
+	if err != nil {
+		return nil, nil, err
+	}
+	sinkBytes, err := renderSink(op)
+	if err != nil {
+		return nil, nil, err
+	}
+	return srcBytes, sinkBytes, nil
+}
+
+// renderSource prints the (post-applyMove) source AST through goimports. In
+// batch mode this is called once after every split's drops are applied to the
+// single shared source AST; in single-shot it is one of the two renderFiles
+// halves.
+func renderSource(op renderOp) ([]byte, error) {
 	srcBytes, err := printAndFormat(op.Fset, op.SrcFile, op.SrcPath)
 	if err != nil {
-		return nil, nil, fmt.Errorf("render source: %w", err)
+		return nil, fmt.Errorf("render source: %w", err)
 	}
+	return srcBytes, nil
+}
 
+// renderSink prints one sink: the moved-decls segment (op.MovedFile, op.Fset)
+// concatenated after any pre-existing sink content (op.OrigSink, op.SinkFset),
+// with the source's named imports carried in and goimports run. It reads only
+// op's MovedFile/OrigSink/extracted and never the post-move source AST, so a
+// batch caller may render every sink before or after renderSource without
+// ordering hazard (the source mutation touches neither MovedFile nor OrigSink).
+//
+// When op.SinkIsNew and op.Header is non-empty, a one-line file comment
+// (`// <header>`) is prepended before the package clause.
+func renderSink(op renderOp) ([]byte, error) {
 	movedBytes, err := printNode(op.Fset, op.MovedFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("render moved decls: %w", err)
+		return nil, fmt.Errorf("render moved decls: %w", err)
 	}
 
 	var combined []byte
 	if op.SinkIsNew {
 		combined = movedBytes
+		if op.Header != "" {
+			combined = injectFileHeader(op.Header, combined)
+		}
 	} else {
 		existing, err := printNode(op.SinkFset, op.OrigSink)
 		if err != nil {
-			return nil, nil, fmt.Errorf("render sink: %w", err)
+			return nil, fmt.Errorf("render sink: %w", err)
 		}
 		movedBody := stripPackageClause(movedBytes)
 		combined = make([]byte, 0, len(existing)+1+len(movedBody))
@@ -48,14 +79,29 @@ func renderFiles(op renderOp) ([]byte, []byte, error) {
 
 	combined, err = carryNamedImports(op.SinkPath, combined, op.SrcFile, requiredBlankImports(op.extracted))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	sinkBytes, err := imports.Process(op.SinkPath, combined, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("imports.Process sink: %w", err)
+		return nil, fmt.Errorf("imports.Process sink: %w", err)
 	}
-	return srcBytes, sinkBytes, nil
+	return sinkBytes, nil
+}
+
+// injectFileHeader prepends `// <header>\n\n` before the `package` clause in
+// the rendered bytes. If no package clause is found the bytes are returned
+// unchanged (defensive; printNode always emits one for a valid *ast.File).
+func injectFileHeader(header string, b []byte) []byte {
+	found := bytes.Contains(b, []byte("package "))
+	if !found {
+		return b
+	}
+	prefix := []byte("// " + header + "\n\n")
+	out := make([]byte, 0, len(prefix)+len(b))
+	out = append(out, prefix...)
+	out = append(out, b...)
+	return out
 }
 
 // carryNamedImports re-adds the source's named imports — plus any

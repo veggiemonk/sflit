@@ -9,6 +9,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sflit -plan <file.json>` (or `-plan -` to read from stdin): batch mode
+  (ADR-0002). Applies N splits from one source in a single process and
+  commits every sink plus the rewritten source as one atomic N+1-file write,
+  collapsing an orchestrator's whole decomposition to one tool round trip.
+  The JSON plan has a single `source`, a plan-level `move` flag, and an
+  ordered `splits` array; each entry is `{sink, <selector>}` where the
+  selector is exactly one of `regex`, `receiver` (optionally narrowed with
+  `regex`), or `keys` — an explicit `declKeys` list (`Foo`, `T.Foo`,
+  `type T`, `var X`, `const X`) consumed verbatim from `-analyze`'s map, with
+  a sharp "unknown key" error when a name is stale. All selections are
+  validated disjoint, all sinks unique, and no sink the source, before
+  anything is written — overlaps, duplicate sinks, and `sink == source` are
+  one structured usage error (exit 2); per-entry validation errors are
+  attributed as `plan entry N (sink <path>): <message>`. Decoding is strict
+  (unknown fields and trailing data are exit-2 errors; no `version` field).
+  The whole plan is one optimistic transaction, retried on conflict like a
+  single-shot run. `-plan` is mutually exclusive with
+  `-source`/`-sink`/`-regex`/`-receiver`/`-move`. Documented in `--tool-schema`
+  (a top-level `plan` section) and `-h`.
+- A cross-package stranded-reference check for plans: two sinks in one
+  destination package referencing each other are allowed (they land
+  together), while a declaration moved to a different package than a name it
+  references is rejected — the cross-entry generalisation of the single-shot
+  file-local check.
+- `sflit -analyze <file.go>`: a read-only structural map of a Go file for
+  LLM split planning (ADR-0003). Prints a dense go-api-style Markdown map to
+  stdout — one line per top-level declaration (exported and unexported) with
+  its `@start,end` line span, the package-level names it references
+  (`refs:`), and the imports it uses (`uses:`) — followed by a Receivers
+  list, a Constraints list of move-blocking hazards (iota const blocks,
+  init functions, file build constraints), and a Cycles list of
+  mutually-recursive declarations. AST-only: no locks, no commit, no
+  `go/types`. Signatures round-trip to sflit's selector keys. `refs`/`uses`
+  are resolved syntactically and carry the same file-local false-edge caveat
+  as the stranded-refs check. Single `.go` file only for now;
+  directory/package mode is planned. Documented in `--tool-schema`.
+- `sflit -analyze <file.go> -json`: the same structural map as
+  machine-readable JSON (`{file, package, lines, declarations:[{key, kind,
+  name, receiver?, start, end, exported, refs, uses}], receivers,
+  constraints, cycles}`). Each declaration's `key` is byte-identical to the
+  `declKeys` the plan's `keys` selector consumes, so tooling can pipe
+  `analyze -json` straight into a `-plan` without hand-transcribing names
+  from the Markdown. Read-only, same single-file scope and exit codes as the
+  Markdown form.
+- `sflit -plan <file.json> -dry-run`: validate, resolve, and render the whole
+  plan and print its preview — which declarations each sink would receive and
+  how many would remain in the source — without writing any file. Add `-json`
+  for the preview as the structured result shape; without it, a concise
+  human-readable summary. `-dry-run` requires `-plan` (it has no single-shot
+  meaning) and is the safe check before the atomic commit.
+- Plan entries accept an optional `header` string: when the sink is newly
+  created it becomes a one-line file comment (`// <header>`) before the
+  `package` clause; ignored when the sink already exists, so existing file
+  headers are left untouched.
+- A same-directory split with `move:false` is now rejected up front with a
+  targeted hint naming the offending sink and pointing at `"move": true`,
+  instead of the generic per-entry same-directory-copy rejection. `move` is
+  never silently inferred — that would turn an omitted flag into a
+  destructive delete.
+
+### Changed
+
+- Plan per-entry error messages now number entries from 1 (`plan entry 1
+  (sink …)`) instead of 0, matching how a human reads a plan's `splits` list.
 - Optimistic concurrency for parallel invocations: it is safe to fan out N
   concurrent runs on the same files with no external coordination. Each run
   records SHA-256 pre-image snapshots at parse, verifies them under a short
@@ -41,6 +105,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A plan entry's `header` is rejected as a usage error (exit 2) when it
+  contains a newline, with the entry attributed (`plan entry N (sink <path>):
+  header must be a single line`). Previously a multi-line header rendered as
+  one `//`-prefixed line followed by bare uncompilable text and failed late
+  and opaquely inside `imports.Process`, aborting the whole atomic plan with
+  exit 1 and no indication the header was at fault.
+- `sflit -analyze -json <file.go>` now accepts `-json` before the target, not
+  only after it, and `sflit -analyze -json` with the file omitted is a usage
+  error (exit 2) instead of a misleading "no such file: -json" operation
+  error — the flag is no longer swallowed as the filename.
 - `--tool-schema` now documents the `-debug` flag (it was missing) and shows
   the `attempts` field in its example outputs; the documented `retries`
   default is tied to the implementation constant instead of duplicating it.

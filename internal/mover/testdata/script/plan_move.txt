@@ -1,0 +1,45 @@
+# Batch plan: one source, two sinks, applied as one atomic move commit.
+# a.go gets FilterA (regex), b.go gets FilterB (keys); Other stays in big.go.
+exec sflit -plan plan.json
+cmp a.go expected_a.go
+cmp b.go expected_b.go
+cmp big.go expected_big.go
+
+# The whole result still forms a valid package.
+exec gotypecheck big.go a.go b.go
+
+-- plan.json --
+{
+  "source": "big.go",
+  "move": true,
+  "splits": [
+    { "sink": "a.go", "regex": "^FilterA$" },
+    { "sink": "b.go", "keys": ["FilterB"] }
+  ]
+}
+-- big.go --
+package p
+
+import "fmt"
+
+func FilterA() { fmt.Println("a") }
+
+func FilterB() { fmt.Println("b") }
+
+func Other() {}
+-- expected_big.go --
+package p
+
+func Other() {}
+-- expected_a.go --
+package p
+
+import "fmt"
+
+func FilterA() { fmt.Println("a") }
+-- expected_b.go --
+package p
+
+import "fmt"
+
+func FilterB() { fmt.Println("b") }
