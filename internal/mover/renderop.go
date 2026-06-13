@@ -134,14 +134,6 @@ func (p *renderOp) applyMove() {
 	}
 	tc := p.classifyTravel()
 
-	// Comment groups travelling with any match never print twice.
-	consumed := make(map[*ast.CommentGroup]bool)
-	for _, e := range p.extracted {
-		for _, cg := range e.LeadComms {
-			consumed[cg] = true
-		}
-	}
-
 	// tc.decls already holds the whole-decl drops (e.Origin == nil); emptied
 	// narrowed groups join them below. tc is locally owned, so reusing its
 	// decls set as the drop set is safe.
@@ -167,10 +159,10 @@ func (p *renderOp) applyMove() {
 	if len(tc.decls) > 0 {
 		p.SrcFile.Decls = removeDecls(p.SrcFile.Decls, tc.decls)
 	}
-	if len(consumed) > 0 {
+	if len(tc.comments) > 0 {
 		kept := p.SrcFile.Comments[:0]
 		for _, cg := range p.SrcFile.Comments {
-			if !consumed[cg] {
+			if !tc.comments[cg] {
 				kept = append(kept, cg)
 			}
 		}
@@ -186,22 +178,32 @@ func (p *renderOp) applyMove() {
 // one place. Indices — not names — are the canonical narrowed key, because
 // applyMove's trimValueSpec aligns ValueSpec.Values to Names by position;
 // names are cheap to derive (vs.Names[j].Name) for the reference walk.
+//
+// comments is the set of comment groups travelling with the selection;
+// applyMove removes them from SrcFile.Comments so they never print twice.
+// It is collected in the same pass — everything derived from p.extracted is
+// classified here exactly once.
 type travelClass struct {
-	decls  map[ast.Decl]bool               // e.Origin == nil: whole decl travels
-	specs  map[ast.Spec]bool               // e.Origin.Names == nil: whole spec travels
-	names  map[*ast.ValueSpec]map[int]bool // narrowed: matched name indices travel
-	groups map[*ast.GenDecl]bool           // GenDecls touched by a spec-level edit
+	decls    map[ast.Decl]bool               // e.Origin == nil: whole decl travels
+	specs    map[ast.Spec]bool               // e.Origin.Names == nil: whole spec travels
+	names    map[*ast.ValueSpec]map[int]bool // narrowed: matched name indices travel
+	groups   map[*ast.GenDecl]bool           // GenDecls touched by a spec-level edit
+	comments map[*ast.CommentGroup]bool      // comment groups travelling with the selection
 }
 
 // classifyTravel runs the single classification pass over p.extracted.
 func (p renderOp) classifyTravel() travelClass {
 	tc := travelClass{
-		decls:  make(map[ast.Decl]bool, len(p.extracted)),
-		specs:  make(map[ast.Spec]bool),
-		names:  make(map[*ast.ValueSpec]map[int]bool),
-		groups: make(map[*ast.GenDecl]bool),
+		decls:    make(map[ast.Decl]bool, len(p.extracted)),
+		specs:    make(map[ast.Spec]bool),
+		names:    make(map[*ast.ValueSpec]map[int]bool),
+		groups:   make(map[*ast.GenDecl]bool),
+		comments: make(map[*ast.CommentGroup]bool),
 	}
 	for _, e := range p.extracted {
+		for _, cg := range e.LeadComms {
+			tc.comments[cg] = true
+		}
 		o := e.Origin
 		switch {
 		case o == nil:
