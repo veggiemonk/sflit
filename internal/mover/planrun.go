@@ -314,16 +314,14 @@ func validatePlanKeysDisjoint(entries []planEntry) error {
 }
 
 // dirIdentity returns a stable key for the directory of path: pathFoldKey
-// canonicalizes the longest existing ancestor (symlink-resolved) and
-// case-folds the not-yet-created remainder. Two paths share a destination
-// package iff their identities are equal. The source directory always exists
-// and resolves; multiple new sinks in one new directory group together — and,
-// because the remainder is case-folded, two aliased spellings of one new
-// package directory (e.g. new/ vs New/) now group as ONE destination, so a
-// legitimate cross-reference between two such sinks is no longer falsely
-// flagged stranded. (Unicode-normalization aliases of the not-yet-created
-// remainder remain the documented blind spot shared with canonicalLockOrder;
-// see TODO.md.)
+// canonicalizes the longest existing ancestor (symlink-resolved) and folds the
+// not-yet-created remainder (case and Unicode normalization). Two paths share a
+// destination package iff their identities are equal. The source directory
+// always exists and resolves; multiple new sinks in one new directory group
+// together — and, because the remainder is folded, two aliased spellings of one
+// new package directory (case, e.g. new/ vs New/, or NFC/NFD of an accented
+// name) now group as ONE destination, so a legitimate cross-reference between
+// two such sinks is no longer falsely flagged stranded.
 func dirIdentity(path string) string {
 	return pathFoldKey(filepath.Dir(filepath.Clean(path)))
 }

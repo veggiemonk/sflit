@@ -313,23 +313,23 @@ func validateDirectives(op renderOp, sameDirHint bool) error {
 	)
 }
 
-// pathFoldKey returns a comparison key for path that folds case the same way
-// the lock layer does (canonicalLockOrder in write.go uses strings.ToLower),
-// so a path-identity guard agrees with the lock ordering on which spellings
-// name one file. It is the single canonicalization shared by the three
-// path-identity guards that must catch a NOT-YET-EXISTING aliased target —
-// where there is no inode to os.SameFile against (sameFile, checkInvariants,
-// dirIdentity).
+// pathFoldKey returns a comparison key for path that folds the same way the
+// lock layer does (foldKey in write.go: Unicode-normalization via norm.NFC,
+// then case via strings.ToLower), so a path-identity guard agrees with the lock
+// ordering on which spellings name one file. It is the single canonicalization
+// shared by the three path-identity guards that must catch a NOT-YET-EXISTING
+// aliased target — where there is no inode to os.SameFile against (sameFile,
+// checkInvariants, dirIdentity).
 //
 // To stay precise on the existing portion of the path it resolves the longest
 // existing ancestor (filepath.EvalSymlinks, which follows symlinks and merges
 // case/normalization aliases that the volume already collapsed), then appends
-// the cleaned, case-folded remainder that does not exist yet. ToLower is not
-// APFS's exact folding, but — exactly as canonicalLockOrder documents — any
-// fold every process computes identically yields a consistent key; exactness
-// is irrelevant for agreeing with the lock layer. (Unicode-normalization
-// aliases of the not-yet-existing remainder remain the documented blind spot
-// shared with canonicalLockOrder; see TODO.md.)
+// the cleaned, folded remainder that does not exist yet. foldKey is not APFS's
+// exact rule, but — exactly as canonicalLockOrder documents — any fold every
+// process computes identically yields a consistent key; exactness is irrelevant
+// for agreeing with the lock layer. The norm.NFC step in foldKey closes the
+// former blind spot: NFC/NFD spellings of one not-yet-existing remainder now
+// fold equal, so the duplicate-write guard catches them before commit.
 func pathFoldKey(path string) string {
 	abs, err := filepath.Abs(filepath.Clean(path))
 	if err != nil {
@@ -341,9 +341,9 @@ func pathFoldKey(path string) string {
 	for {
 		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
 			if remainder == "" {
-				return strings.ToLower(resolved)
+				return foldKey(resolved)
 			}
-			return strings.ToLower(filepath.Join(resolved, remainder))
+			return foldKey(filepath.Join(resolved, remainder))
 		}
 		parent := filepath.Dir(existing)
 		if parent == existing {
@@ -352,7 +352,7 @@ func pathFoldKey(path string) string {
 		remainder = filepath.Join(filepath.Base(existing), remainder)
 		existing = parent
 	}
-	return strings.ToLower(abs)
+	return foldKey(abs)
 }
 
 // sameFile reports whether the source and sink paths name one file.

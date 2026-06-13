@@ -257,6 +257,20 @@ func TestDirIdentity_CaseAliasedNewDir(t *testing.T) {
 	}
 }
 
+// TestDirIdentity_NormalizationAliasedNewDir is the NFC/NFD sibling of the
+// case test: two new sinks under one accented new package directory spelled NFC
+// vs NFD must group as ONE destination, so a cross-reference between them is
+// not falsely flagged stranded. The remainder is NFC-folded, so this needs no
+// normalization-insensitive filesystem.
+func TestDirIdentity_NormalizationAliasedNewDir(t *testing.T) {
+	dir := t.TempDir()
+	a := dirIdentity(filepath.Join(dir, "café", "box.go"))   // NFC dir name
+	b := dirIdentity(filepath.Join(dir, "café", "crate.go")) // NFD dir name
+	if a != b {
+		t.Fatalf("dirIdentity differs for NFC/NFD-aliased new dir: %q vs %q", a, b)
+	}
+}
+
 // TestDirIdentity_DistinctNewDirs is the negative control: two genuinely
 // different new directories must not group together.
 func TestDirIdentity_DistinctNewDirs(t *testing.T) {
