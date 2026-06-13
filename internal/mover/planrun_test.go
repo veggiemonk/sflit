@@ -215,6 +215,53 @@ func TestRunPlan_DisjointExitCodes(t *testing.T) {
 	}
 }
 
+// TestValidatePlanSinks_CaseAliasedNewSinks pins the up-front usage error
+// (exit 2) when two entries target case-aliased spellings of one
+// not-yet-existing sink (Box.go vs box.go) — a plan-authoring mistake that
+// would otherwise clobber one inode at commit on a case-insensitive volume.
+// The fold lives in the comparison key, so no case-insensitive FS is needed.
+func TestValidatePlanSinks_CaseAliasedNewSinks(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "big.go")
+	plan := Plan{Source: src, Move: true, Splits: []PlanSplit{
+		{Sink: filepath.Join(dir, "new", "Box.go"), Keys: []string{"FilterA"}},
+		{Sink: filepath.Join(dir, "new", "box.go"), Keys: []string{"FilterB"}},
+	}}
+	err := validatePlanSinks(plan)
+	if err == nil || !strings.Contains(err.Error(), "target the same sink") {
+		t.Fatalf("validatePlanSinks = %v, want same-sink rejection for case-aliased new sinks", err)
+	}
+	var ue UsageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("case-aliased duplicate sink should be a usage error (exit 2), got %T: %v", err, err)
+	}
+}
+
+// TestDirIdentity_CaseAliasedNewDir pins that two aliased spellings of one
+// not-yet-created package directory (new/ vs New/) yield the same identity, so
+// two sinks the user intends as one new package group together and a
+// cross-reference between them is not falsely flagged stranded. The remainder
+// is case-folded, so this needs no case-insensitive filesystem.
+func TestDirIdentity_CaseAliasedNewDir(t *testing.T) {
+	dir := t.TempDir()
+	a := dirIdentity(filepath.Join(dir, "new", "box.go"))
+	b := dirIdentity(filepath.Join(dir, "New", "crate.go"))
+	if a != b {
+		t.Fatalf("dirIdentity differs for case-aliased new dir: %q vs %q", a, b)
+	}
+}
+
+// TestDirIdentity_DistinctNewDirs is the negative control: two genuinely
+// different new directories must not group together.
+func TestDirIdentity_DistinctNewDirs(t *testing.T) {
+	dir := t.TempDir()
+	a := dirIdentity(filepath.Join(dir, "alpha", "box.go"))
+	b := dirIdentity(filepath.Join(dir, "beta", "box.go"))
+	if a == b {
+		t.Fatalf("dirIdentity equal for distinct new dirs: %q", a)
+	}
+}
+
 // TestRunPlan_ConflictRetry: a sibling write between render and commit forces
 // the whole plan to re-run against fresh content (ADR-0002 optimistic txn).
 func TestRunPlan_ConflictRetry(t *testing.T) {

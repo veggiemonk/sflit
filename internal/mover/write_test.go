@@ -611,6 +611,41 @@ func TestCanonicalLockOrderCaseFolded(t *testing.T) {
 	}
 }
 
+// TestCheckInvariants_CaseAliasedNewTargets pins the load-bearing data-loss
+// backstop: two commit entries whose paths are case-aliased spellings of one
+// NOT-YET-EXISTING file (Box.go vs box.go in the same new dir) must be
+// rejected as a duplicate write. Before the pathFoldKey fix they compared
+// unequal byte-wise, both passed, and the second rename clobbered the first
+// inode at commit on a case-insensitive volume — silent data loss. The fold
+// is in the comparison key, so this asserts on the guard for aliased strings
+// directly and needs no case-insensitive filesystem.
+func TestCheckInvariants_CaseAliasedNewTargets(t *testing.T) {
+	dir := t.TempDir()
+	c := commit{entries: []commitEntry{
+		{label: "sink1", snap: fileSnapshot{path: filepath.Join(dir, "new", "Box.go")}, data: []byte("A")},
+		{label: "sink2", snap: fileSnapshot{path: filepath.Join(dir, "new", "box.go")}, data: []byte("B")},
+	}}
+	err := c.checkInvariants()
+	if err == nil || !strings.Contains(err.Error(), "duplicate write targets") {
+		t.Fatalf("checkInvariants = %v, want duplicate-write-targets error for case-aliased new sinks", err)
+	}
+}
+
+// TestCheckInvariants_CaseAliasedVerifyOnlyOverlap pins the same fold on the
+// verify-only overlap check: a verify-only path that is a case-aliased
+// spelling of a written entry's path must be caught.
+func TestCheckInvariants_CaseAliasedVerifyOnlyOverlap(t *testing.T) {
+	dir := t.TempDir()
+	c := commit{
+		entries:    []commitEntry{{label: "sink", snap: fileSnapshot{path: filepath.Join(dir, "Out.go")}, data: []byte("A")}},
+		verifyOnly: []fileSnapshot{{path: filepath.Join(dir, "out.go")}},
+	}
+	err := c.checkInvariants()
+	if err == nil || !strings.Contains(err.Error(), "overlaps written entry") {
+		t.Fatalf("checkInvariants = %v, want verify-only overlap error for case-aliased path", err)
+	}
+}
+
 // TestLockAllCaseInsensitiveDedup pins the identity-dedup path on a
 // case-insensitive FS: lockAll given both "a.go" and "A.go" (same inode)
 // must complete without self-deadlocking. Skips if t.TempDir is case-sensitive.

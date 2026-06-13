@@ -313,14 +313,58 @@ func validateDirectives(op renderOp, sameDirHint bool) error {
 	)
 }
 
+// pathFoldKey returns a comparison key for path that folds case the same way
+// the lock layer does (canonicalLockOrder in write.go uses strings.ToLower),
+// so a path-identity guard agrees with the lock ordering on which spellings
+// name one file. It is the single canonicalization shared by the three
+// path-identity guards that must catch a NOT-YET-EXISTING aliased target —
+// where there is no inode to os.SameFile against (sameFile, checkInvariants,
+// dirIdentity).
+//
+// To stay precise on the existing portion of the path it resolves the longest
+// existing ancestor (filepath.EvalSymlinks, which follows symlinks and merges
+// case/normalization aliases that the volume already collapsed), then appends
+// the cleaned, case-folded remainder that does not exist yet. ToLower is not
+// APFS's exact folding, but — exactly as canonicalLockOrder documents — any
+// fold every process computes identically yields a consistent key; exactness
+// is irrelevant for agreeing with the lock layer. (Unicode-normalization
+// aliases of the not-yet-existing remainder remain the documented blind spot
+// shared with canonicalLockOrder; see TODO.md.)
+func pathFoldKey(path string) string {
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		abs = filepath.Clean(path)
+	}
+	// Find the longest existing ancestor; EvalSymlinks canonicalizes it.
+	existing := abs
+	var remainder string
+	for {
+		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
+			if remainder == "" {
+				return strings.ToLower(resolved)
+			}
+			return strings.ToLower(filepath.Join(resolved, remainder))
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			break // reached root; nothing resolved
+		}
+		remainder = filepath.Join(filepath.Base(existing), remainder)
+		existing = parent
+	}
+	return strings.ToLower(abs)
+}
+
 // sameFile reports whether the source and sink paths name one file.
 // Byte-equal cleaned absolute paths match without touching the filesystem;
 // otherwise both paths are stat-ed so that case-aliased spellings on a
 // case-insensitive volume, normalization aliases, and hardlinks compare
-// equal via os.SameFile. A sink that cannot be stat-ed (typically: it does
-// not exist yet) cannot be the already-parsed source; the source is stat-ed
-// only after the sink resolves, so the unit-test convention of placeholder
-// paths never reaches it.
+// equal via os.SameFile. A sink that does not exist yet has no inode to
+// os.SameFile against, so a case-folded key comparison (pathFoldKey, the same
+// fold the lock layer uses) catches an aliased not-yet-existing sink up front
+// — without it, two aliased new spellings would both pass and clobber one
+// inode at commit. The source is stat-ed only after the sink resolves, so the
+// unit-test convention of placeholder paths never reaches it.
 func sameFile(source, sink string) (bool, error) {
 	src, err := filepath.Abs(filepath.Clean(source))
 	if err != nil {
@@ -331,6 +375,11 @@ func sameFile(source, sink string) (bool, error) {
 		return false, fmt.Errorf("resolve %s: %w", sink, err)
 	}
 	if src == snk {
+		return true, nil
+	}
+	// Case-fold key match catches aliased spellings of one not-yet-existing
+	// target before the stat (which would fail on a missing sink and miss it).
+	if pathFoldKey(source) == pathFoldKey(sink) {
 		return true, nil
 	}
 	sinkInfo, err := os.Stat(snk)

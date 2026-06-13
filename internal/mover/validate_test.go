@@ -9,6 +9,36 @@ import (
 	"testing"
 )
 
+// TestSameFile_CaseAliasedNewSinks pins sameFile catching two case-aliased
+// spellings of one NOT-YET-EXISTING sink (Box.go vs box.go). os.Stat of a
+// missing sink fails, so the pre-stat case-fold key (pathFoldKey) must report
+// them as one file up front — otherwise validatePlanSinks lets both through
+// and they clobber one inode at commit. The fold is in the key, so this needs
+// no case-insensitive filesystem.
+func TestSameFile_CaseAliasedNewSinks(t *testing.T) {
+	dir := t.TempDir()
+	same, err := sameFile(filepath.Join(dir, "new", "Box.go"), filepath.Join(dir, "new", "box.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !same {
+		t.Fatal("sameFile = false for case-aliased not-yet-existing sinks, want true")
+	}
+}
+
+// TestSameFile_DistinctNewSinksNotEqual is the negative control: two genuinely
+// different not-yet-existing sinks must not fold together.
+func TestSameFile_DistinctNewSinksNotEqual(t *testing.T) {
+	dir := t.TempDir()
+	same, err := sameFile(filepath.Join(dir, "new", "box.go"), filepath.Join(dir, "new", "crate.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same {
+		t.Fatal("sameFile = true for distinct new sinks, want false")
+	}
+}
+
 func TestValidate_EmptySelection(t *testing.T) {
 	fset, src := mustParse(t, "package p\nfunc Foo(){}\n")
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, nil, false)

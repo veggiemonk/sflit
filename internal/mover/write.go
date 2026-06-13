@@ -77,28 +77,25 @@ func (c commit) lockSnaps() []fileSnapshot {
 //     must never become a written entry (it would create a source sidecar and
 //     break the lock-free-source invariant, ADR-0001 Amendment 2).
 //
-// Paths are compared by cleaned absolute spelling. This is a programming-error
-// guard (not a concurrency conflict), so it returns a plain error; plan-level
-// disjointness validation reports the same family of mistakes earlier with
-// entry attribution and alias-aware (os.SameFile) comparison.
+// Paths are compared by case-folded key (pathFoldKey), the same fold the lock
+// layer uses (canonicalLockOrder), so on a case-insensitive volume two aliased
+// spellings of one NOT-YET-EXISTING target are rejected as a duplicate write
+// here — the load-bearing structural backstop against the second rename
+// clobbering the first inode at commit (no os.SameFile is possible before the
+// file exists). This is a programming-error guard (not a concurrency
+// conflict), so it returns a plain error; plan-level disjointness validation
+// reports the same family of mistakes earlier with entry attribution.
 func (c commit) checkInvariants() error {
-	abs := func(p string) string {
-		a, err := filepath.Abs(filepath.Clean(p))
-		if err != nil {
-			return filepath.Clean(p)
-		}
-		return a
-	}
 	written := make(map[string]string, len(c.entries))
 	for _, e := range c.entries {
-		key := abs(e.snap.path)
+		key := pathFoldKey(e.snap.path)
 		if prev, ok := written[key]; ok {
 			return fmt.Errorf("commit has duplicate write targets %q and %q for one file", prev, e.snap.path)
 		}
 		written[key] = e.snap.path
 	}
 	for _, s := range c.verifyOnly {
-		if prev, ok := written[abs(s.path)]; ok {
+		if prev, ok := written[pathFoldKey(s.path)]; ok {
 			return fmt.Errorf("commit verify-only path %q overlaps written entry %q", s.path, prev)
 		}
 	}

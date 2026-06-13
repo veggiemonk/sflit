@@ -151,9 +151,26 @@ func (k parsedKey) canonical() string {
 	}
 }
 
+// stripTypeParams drops a trailing type-parameter/argument list from an
+// identifier token: "Box[T]" → "Box", "Pair[K, V]" → "Pair", "Box" → "Box".
+// declKeys emits the base form for generics (receiverBaseName strips the
+// brackets; a generic type/func key carries only the name), so a hand-written
+// key spelled with brackets must canonicalize the same way. The cut is at the
+// first '[' — a Go type/func identifier has no '[' before its type-parameter
+// list — so a plain name without brackets is returned unchanged.
+func stripTypeParams(ident string) string {
+	if i := strings.IndexByte(ident, '['); i >= 0 {
+		return strings.TrimSpace(ident[:i])
+	}
+	return ident
+}
+
 // parseKeys parses each declKey into a parsedKey, rejecting empty or
 // prefix-only keys. The accepted forms mirror declKeys: "Foo" (func),
-// "T.Foo" (method), "type T", "var X", "const X".
+// "T.Foo" (method), "type T", "var X", "const X". Type-parameter brackets on
+// the identifier portion (a generic type "type Box[T]", a generic-receiver
+// method "Box[T].Get", or a generic func "Make[T]") are stripped to the base
+// form declKeys emits; raw preserves the original spelling for error messages.
 func parseKeys(keys []string) ([]parsedKey, error) {
 	out := make([]parsedKey, 0, len(keys))
 	for _, raw := range keys {
@@ -165,7 +182,7 @@ func parseKeys(keys []string) ([]parsedKey, error) {
 		pk.raw = raw
 		switch {
 		case strings.HasPrefix(k, "type "):
-			pk.kind, pk.name = keyType, strings.TrimSpace(k[len("type "):])
+			pk.kind, pk.name = keyType, stripTypeParams(strings.TrimSpace(k[len("type "):]))
 		case strings.HasPrefix(k, "var "):
 			pk.kind, pk.name = keyVar, strings.TrimSpace(k[len("var "):])
 		case strings.HasPrefix(k, "const "):
@@ -176,9 +193,13 @@ func parseKeys(keys []string) ([]parsedKey, error) {
 			return nil, fmt.Errorf("malformed key %q", raw)
 		default:
 			if recv, method, ok := strings.Cut(k, "."); ok {
-				pk.kind, pk.recv, pk.name = keyMethod, strings.TrimSpace(recv), strings.TrimSpace(method)
+				// Only the receiver carries type params (Box[T].Get); a Go
+				// method name never does.
+				pk.kind, pk.recv, pk.name = keyMethod, stripTypeParams(strings.TrimSpace(recv)), strings.TrimSpace(method)
 			} else {
-				pk.kind, pk.name = keyFunc, k
+				// A generic func key ("Make[T]") strips to the bare name
+				// declKeys emits.
+				pk.kind, pk.name = keyFunc, stripTypeParams(k)
 			}
 		}
 		if pk.name == "" || (pk.kind == keyMethod && pk.recv == "") {

@@ -156,6 +156,75 @@ func TestSelectByKeys(t *testing.T) {
 	}
 }
 
+// genericKeysSrc exercises the type-parameter forms: a generic type, a method
+// on a generic receiver, a multi-parameter generic type/method, and a generic
+// function. declKeys emits the BASE form for all of these (no brackets), so a
+// hand-written key that carries the brackets must canonicalize to the same base.
+const genericKeysSrc = `package p
+
+type Box[T any] struct{ v T }
+
+func (b Box[T]) Get() T { return b.v }
+
+type Pair[K comparable, V any] struct {
+	k K
+	v V
+}
+
+func (p Pair[K, V]) Key() K { return p.k }
+
+func Make[T any]() T { var z T; return z }
+`
+
+// TestSelectByKeys_Generics pins that keys spelled WITH type-parameter brackets
+// canonicalize to the declKeys base form, so a generic decl that plainly exists
+// is selected rather than falsely reported "unknown key".
+func TestSelectByKeys_Generics(t *testing.T) {
+	tests := []struct {
+		name    string
+		keys    []string
+		want    []string
+		wantErr string
+	}{
+		// Bracketed forms (the bug): must select the same as the base form.
+		{"generic method brackets", []string{"Box[T].Get"}, []string{"Box.Get"}, ""},
+		{"generic type brackets", []string{"type Box[T]"}, []string{"type Box"}, ""},
+		{"multi-param method brackets", []string{"Pair[K,V].Key"}, []string{"Pair.Key"}, ""},
+		{"multi-param type brackets", []string{"type Pair[K, V]"}, []string{"type Pair"}, ""},
+		{"generic func brackets", []string{"Make[T]"}, []string{"Make"}, ""},
+		// Base forms (analyze round-trip) still resolve.
+		{"generic method base", []string{"Box.Get"}, []string{"Box.Get"}, ""},
+		{"generic type base", []string{"type Box"}, []string{"type Box"}, ""},
+		{"generic func base", []string{"Make"}, []string{"Make"}, ""},
+		// A genuinely absent decl is still a sharp unknown-key error.
+		{"unknown generic method", []string{"Box[T].Nope"}, nil, `unknown key "Box[T].Nope"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, "src.go", genericKeysSrc, parser.ParseComments)
+			if err != nil {
+				t.Fatal(err)
+			}
+			matches, err := selectByKeys(f, tc.keys)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("selectByKeys = %v, want err %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("selectByKeys: %v", err)
+			}
+			got := matchedKeysOf(matches)
+			slices.Sort(tc.want)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("matched = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestSelectByKeys_IotaGuard pins that the keys path reuses the same
 // move-blocking guard as regex: narrowing an iota const block is rejected.
 func TestSelectByKeys_IotaGuard(t *testing.T) {

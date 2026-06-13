@@ -19,13 +19,12 @@ import (
 )
 
 // planEntry is one resolved split: the plan entry, its built renderOp, the
-// declarations it selected (matched keys for the result and for disjointness),
-// the comment-carrying extractions (for the combined applyMove), and the
-// sink's pre-image snapshot for the commit.
+// matched declaration keys (for the result and for disjointness), the
+// comment-carrying extractions (for the combined applyMove), and the sink's
+// pre-image snapshot for the commit.
 type planEntry struct {
 	op        renderOp
 	ps        PlanSplit
-	matches   []match
 	extracted []extraction
 	keys      []string
 	sinkSnap  fileSnapshot
@@ -38,6 +37,13 @@ type planEntry struct {
 // entire plan (ADR-0002 §Consequences "retry amplification").
 func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) (PlanResult, error) {
 	if err := plan.validate(); err != nil {
+		return PlanResult{}, err
+	}
+	// Path-level disjointness depends only on the plan's paths (sink==source,
+	// duplicate sinks) — invariant across content-conflict retries — so it runs
+	// once here, before the retry loop, not on every runPlanOnce attempt. It
+	// reports usage errors (exit 2).
+	if err := validatePlanSinks(plan); err != nil {
 		return PlanResult{}, err
 	}
 	if retries <= 0 {
@@ -70,12 +76,9 @@ func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func()) (PlanResu
 	}
 	log.Info("parsed plan source", "path", plan.Source, "decls", len(src.Decls), "entries", len(plan.Splits))
 
-	// Path-level disjointness first: sink==source and duplicate sinks are
-	// plan-authoring mistakes knowable without parsing the sinks, so they are
-	// reported as usage errors (exit 2) before any per-entry content check.
-	if err := validatePlanSinks(plan); err != nil {
-		return PlanResult{}, err
-	}
+	// Path-level disjointness (sink==source, duplicate sinks) is validated once
+	// in runPlan before the retry loop: it depends only on the plan's paths,
+	// invariant across content-conflict retries.
 
 	entries := make([]planEntry, len(plan.Splits))
 	for i, ps := range plan.Splits {
@@ -99,7 +102,6 @@ func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func()) (PlanResu
 		entries[i] = planEntry{
 			op:        op,
 			ps:        ps,
-			matches:   matches,
 			extracted: extracted,
 			keys:      matchedKeys(matches),
 			sinkSnap:  sinkSnap,
@@ -241,25 +243,19 @@ func validatePlanKeysDisjoint(entries []planEntry) error {
 	return nil
 }
 
-// dirIdentity returns a stable key for the directory of path: the
-// symlink-resolved absolute directory when it exists, else the cleaned
-// absolute directory. Two paths share a destination package iff their
-// identities are equal. Sinks that do not exist yet (a new package directory)
-// fall back to the absolute path, so multiple new sinks in one new directory
-// group together; the source directory always exists and resolves. (Edge:
-// case- or normalization-aliased spellings of a not-yet-created directory in
-// one plan compare unequal — a documented file-local conservatism, matching
-// validateNoStrandedRefs.)
+// dirIdentity returns a stable key for the directory of path: pathFoldKey
+// canonicalizes the longest existing ancestor (symlink-resolved) and
+// case-folds the not-yet-created remainder. Two paths share a destination
+// package iff their identities are equal. The source directory always exists
+// and resolves; multiple new sinks in one new directory group together — and,
+// because the remainder is case-folded, two aliased spellings of one new
+// package directory (e.g. new/ vs New/) now group as ONE destination, so a
+// legitimate cross-reference between two such sinks is no longer falsely
+// flagged stranded. (Unicode-normalization aliases of the not-yet-created
+// remainder remain the documented blind spot shared with canonicalLockOrder;
+// see TODO.md.)
 func dirIdentity(path string) string {
-	dir := filepath.Dir(filepath.Clean(path))
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		abs = dir
-	}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return resolved
-	}
-	return abs
+	return pathFoldKey(filepath.Dir(filepath.Clean(path)))
 }
 
 // validatePlanStrandedRefs is the cross-entry generalisation of
@@ -286,7 +282,7 @@ func validatePlanStrandedRefs(src *ast.File, srcPath string, move bool, entries 
 			if len(stranded) > 0 {
 				return planEntryErr(i, entries[i].ps.Sink, fmt.Errorf(
 					"cannot %s declarations into a different package: %s references %s, which does not land in the same package; move them into the same sink or refactor first",
-					opVerbFor(move),
+					entries[i].op.opVerb(),
 					joinKeys(declKeys(e.Decl)),
 					joinKeys(stranded),
 				))
@@ -455,14 +451,6 @@ func (pd planDest) destOf(id *ast.Ident) (dir string, isTop bool) {
 		return d, true
 	}
 	return "", false
-}
-
-// opVerbFor names the operation for plan messages without a renderOp in hand.
-func opVerbFor(move bool) string {
-	if move {
-		return "move"
-	}
-	return "copy"
 }
 
 func joinKeys(keys []string) string {
