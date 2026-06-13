@@ -1,0 +1,109 @@
+# -analyze prints a read-only go-api-style structural map to stdout, exit 0.
+exec sflit -analyze app.go
+stdout '# analyze app.go'
+stdout 'demo — \d+ lines, \d+ decls \(\d+ exported, \d+ unexported\)'
+stdout '## Declarations'
+stdout 'app.go, type App struct  @\d+,\d+'
+stdout 'app.go, method \(App\) Update\(\) App  @\d+,\d+  refs:App.handleKey'
+stdout 'app.go, func newApp\(string\) App  @\d+,\d+  refs:App'
+stdout 'app.go, var prefix  @\d+,\d+  uses:strings'
+stdout 'app.go, const A  @\d+,\d+  iota-group:A,B'
+stdout '## Receivers'
+stdout 'App  Init Update handleKey greet \(4\)'
+stdout '## Constraints'
+stdout 'iota   A,B @\d+,\d+  splitting the const block changes iota values'
+stdout 'init   init @\d+,\d+'
+stdout 'build  //go:build linux @1'
+stdout '## Cycles \(cannot be separated\)'
+stdout 'App.Update ↔ App.handleKey'
+
+# analyze never writes: the source is byte-identical afterward.
+cmp app.go app.go.orig
+
+# --analyze is accepted too.
+exec sflit --analyze app.go
+stdout '# analyze app.go'
+
+# Missing target is a usage error (exit 2).
+! exec sflit -analyze
+stderr 'usage: sflit -analyze <file.go>'
+
+# A missing file is an operation error (exit 1), not a usage error.
+! exec sflit -analyze nope.go
+stderr 'analyze nope.go'
+
+# A directory target is a usage error: package mode is not yet implemented.
+mkdir sub
+! exec sflit -analyze sub
+stderr 'package \(directory\) mode is not yet implemented'
+
+-- app.go --
+//go:build linux
+
+package demo
+
+import (
+	"fmt"
+	"strings"
+)
+
+// App is the root model.
+type App struct {
+	name string
+}
+
+func (a App) Init() string { return a.greet() }
+
+func (a App) Update() App { a.handleKey(); return a }
+
+func (a App) handleKey() { a.Update() }
+
+func (a App) greet() string { return fmt.Sprintf("hi %s", a.name) }
+
+func newApp(n string) App { return App{name: n} }
+
+type keyMap struct{}
+
+var prefix = strings.Repeat("-", 3)
+
+const (
+	A = iota
+	B
+)
+
+func init() { fmt.Println(prefix) }
+-- app.go.orig --
+//go:build linux
+
+package demo
+
+import (
+	"fmt"
+	"strings"
+)
+
+// App is the root model.
+type App struct {
+	name string
+}
+
+func (a App) Init() string { return a.greet() }
+
+func (a App) Update() App { a.handleKey(); return a }
+
+func (a App) handleKey() { a.Update() }
+
+func (a App) greet() string { return fmt.Sprintf("hi %s", a.name) }
+
+func newApp(n string) App { return App{name: n} }
+
+type keyMap struct{}
+
+var prefix = strings.Repeat("-", 3)
+
+const (
+	A = iota
+	B
+)
+
+func init() { fmt.Println(prefix) }

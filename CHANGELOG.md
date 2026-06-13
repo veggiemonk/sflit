@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sflit -analyze <file.go>`: a read-only structural map of a Go file for
+  LLM split planning (ADR-0003). Prints a dense go-api-style Markdown map to
+  stdout — one line per top-level declaration (exported and unexported) with
+  its `@start,end` line span, the package-level names it references
+  (`refs:`), and the imports it uses (`uses:`) — followed by a Receivers
+  list, a Constraints list of move-blocking hazards (iota const blocks,
+  init functions, file build constraints), and a Cycles list of
+  mutually-recursive declarations. AST-only: no locks, no commit, no
+  `go/types`. Signatures round-trip to sflit's selector keys. `refs`/`uses`
+  are resolved syntactically and carry the same file-local false-edge caveat
+  as the stranded-refs check. Single `.go` file only for now;
+  directory/package mode is planned. Documented in `--tool-schema`.
 - Optimistic concurrency for parallel invocations: it is safe to fan out N
   concurrent runs on the same files with no external coordination. Each run
   records SHA-256 pre-image snapshots at parse, verifies them under a short

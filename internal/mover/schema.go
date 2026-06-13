@@ -120,6 +120,12 @@ func toolSchemaJSON() []byte {
 				},
 			},
 		},
+		"analyze": map[string]any{
+			"command":        "sflit -analyze <file.go>",
+			"description":    "Read-only structural map of a Go file for split planning (ADR-0003). Prints a go-api-style Markdown map to stdout and exits; no locks, no commit, AST only. One line per top-level declaration (exported AND unexported) with its @start,end line span, the package-level names it references (refs:, cohesion signal), and the imports it uses (uses:, advisory). Followed by Receivers, a Constraints list of move-blocking hazards (iota const blocks, init functions, file build constraints), and a Cycles list of mutually-recursive declarations that cannot be separated. Every signature round-trips to a selector key (strip receiver *, drop params), so the map names declarations directly. refs/uses are syntactic and carry the same file-local false-edge caveat as the stranded-refs check. Single .go file only for now; directory/package mode is planned. Exit codes match the mover: 0 success, 1 read/parse error, 2 usage error (missing target or directory).",
+			"data_direction": "Output is human-readable text (data flowing TO the LLM); there is no -json form. The plan an LLM writes back is strict JSON (data flowing FROM the LLM).",
+			"example_output": "# analyze app.go\n\nmain — 1208 lines, 47 decls (12 exported, 35 unexported)\n\n## Declarations\n\napp.go, type App struct  @42,78  refs:keyMap,streamState\napp.go, method (App) View() string  @202,290  uses:lipgloss  refs:App.renderHeader,headerStyle\napp.go, const C  @10,14  iota-group:C,D\n\n## Constraints\n\niota   C,D @10,14  splitting the const block changes iota values\n\n## Cycles (cannot be separated)\n\nApp.Update ↔ App.handleKey",
+		},
 		"concurrency": "Safe to fan out N concurrent invocations on the same files with no external coordination. Each run hashes source and sink at parse and verifies them under a short per-file lock at commit; a conflicting write (sflit or any other tool) triggers a re-run against the fresh content, up to -retries times. Sidecar lock files (.<name>.sflit.lock) are removed on release; on windows they are left behind (best-effort platform) and are safe to ignore.",
 		"exit_codes": map[string]string{
 			"0": "Success",

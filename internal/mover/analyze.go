@@ -1,0 +1,526 @@
+// analyze.go — owns the read-only structural map (ADR-0003), the read
+// primitive that feeds ADR-0002's plan. It parses one Go file (no locks, no
+// commit, no go/types — orthogonal to the write atom) and renders a dense
+// go-api-style Markdown map: every top-level declaration (exported and
+// unexported) with its @line span, the package-level names it references
+// (refs:, the cohesion signal), the imports it uses (uses:, advisory), a
+// Receivers list, the move-blocking Constraints (iota/init/build), and the
+// mutual-recursion Cycles (SCCs, see cycles.go).
+//
+// The output is a published contract beside --tool-schema: keys round-trip
+// to sflit's selector vocabulary (signature → key via "strip receiver *, drop
+// params"), so an LLM turns the map directly into a plan. refs/uses are
+// resolved syntactically against the file's object set, so they carry the
+// same documented false-edge class as validateNoStrandedRefs (a shadowing
+// local or an unresolved selector can mis-edge); they inform clustering, not
+// correctness. Package (directory) mode is not yet implemented — see TODO.md.
+package mover
+
+import (
+	"fmt"
+	"go/ast"
+	"go/printer"
+	"go/token"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// analyzeTarget dispatches an -analyze target to single-file mode. A
+// directory (package mode) is a documented-but-unimplemented shape and is
+// reported as a usage error rather than silently treated as a file.
+func analyzeTarget(target string) (string, error) {
+	info, err := os.Stat(filepath.Clean(target))
+	if err != nil {
+		return "", fmt.Errorf("analyze %s: %w", target, err)
+	}
+	if info.IsDir() {
+		return "", usageError(fmt.Errorf(
+			"analyze %s: package (directory) mode is not yet implemented; pass a single .go file",
+			target,
+		))
+	}
+	return analyzeFile(target)
+}
+
+// analyzeFile parses path and renders its structural map. parseGoFile keeps
+// object resolution on (parse.go), which refsOf relies on to resolve idents
+// to the file's top-level declarations.
+func analyzeFile(path string) (string, error) {
+	fset, file, _, err := parseGoFile(path)
+	if err != nil {
+		return "", err
+	}
+	return renderAnalysis(fset, filepath.Base(path), file), nil
+}
+
+// declLine is one rendered declaration: one per func/method, one per type
+// spec, and one per declared name of a value spec (so the line set is 1:1
+// with the declKeys/selector vocabulary). nodeID is the collision-key form
+// (bare name, or Recv.Method for methods) used as the refs/cycle node
+// identity; sig is the displayed signature.
+type declLine struct {
+	nodeID    string
+	sig       string
+	startLn   int
+	endLn     int
+	uses      []string
+	refs      []string
+	iotaGroup []string
+	exported  bool
+}
+
+// fileFacts holds the per-file lookups refsOf and usesOf resolve against.
+type fileFacts struct {
+	topLevel     map[any]bool               // FuncDecl and spec nodes (Obj.Decl targets)
+	methodSet    map[string]map[string]bool // receiver type -> method-name set
+	importLocals map[string]bool            // import local names (alias or path base)
+}
+
+func collectFacts(file *ast.File) fileFacts {
+	f := fileFacts{
+		topLevel:     make(map[any]bool),
+		methodSet:    make(map[string]map[string]bool),
+		importLocals: make(map[string]bool),
+	}
+	for _, imp := range file.Imports {
+		if imp.Name != nil && (imp.Name.Name == "_" || imp.Name.Name == ".") {
+			continue
+		}
+		local := ""
+		if imp.Name != nil {
+			local = imp.Name.Name
+		} else if p, err := strconv.Unquote(imp.Path.Value); err == nil {
+			local = path.Base(p)
+		}
+		if local != "" {
+			f.importLocals[local] = true
+		}
+	}
+	for _, d := range file.Decls {
+		switch x := d.(type) {
+		case *ast.FuncDecl:
+			f.topLevel[x] = true
+			if x.Recv != nil && len(x.Recv.List) > 0 {
+				recv := receiverBaseName(x.Recv.List[0].Type)
+				if recv != "" {
+					if f.methodSet[recv] == nil {
+						f.methodSet[recv] = make(map[string]bool)
+					}
+					f.methodSet[recv][x.Name.Name] = true
+				}
+			}
+		case *ast.GenDecl:
+			if x.Tok == token.IMPORT {
+				continue
+			}
+			for _, s := range x.Specs {
+				f.topLevel[s] = true
+			}
+		}
+	}
+	return f
+}
+
+// refCtx carries the per-decl inputs of the syntactic reference walk.
+type refCtx struct {
+	facts    fileFacts
+	recvVar  string // receiver var name ("" if none / not a method)
+	recvType string // receiver base type ("" if not a method)
+	selfID   string // own node-id, excluded from its own refs
+	skip     map[*ast.Ident]bool
+}
+
+// refsOf returns, in first-appearance order, the package-level node-ids node
+// references: bare names resolved via the parser's object table against the
+// file's top-level set, plus receiver-self method calls (a.method →
+// Recv.method) resolved syntactically from the receiver var. A method never
+// references its own receiver type (it is part of the signature, not a
+// cohesion edge); a decl never references itself. False edges from shadowing
+// locals or unresolved selectors are accepted — refs drive clustering, not
+// correctness (ADR-0003).
+func refsOf(node ast.Node, c refCtx) []string {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(id string) {
+		if id == "" || id == c.selfID || seen[id] {
+			return
+		}
+		if c.recvType != "" && id == c.recvType {
+			return // a method does not ref its own receiver type
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SelectorExpr:
+			// Receiver-self method call (a.method): resolved syntactically.
+			// Descent continues — base/sel idents carry no top-level Obj, so
+			// they are not double-counted as bare refs below.
+			if c.recvVar != "" {
+				if base, ok := x.X.(*ast.Ident); ok && base.Name == c.recvVar {
+					if c.facts.methodSet[c.recvType][x.Sel.Name] {
+						add(c.recvType + "." + x.Sel.Name)
+					}
+				}
+			}
+		case *ast.Ident:
+			if c.skip[x] {
+				return false
+			}
+			if x.Obj != nil && c.facts.topLevel[x.Obj.Decl] {
+				add(x.Obj.Name)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// usesOf returns, in first-appearance order, the import local names node
+// selects through (pkg.X). Requiring the qualifier's Obj to be nil skips
+// local variables that shadow an import name. Advisory only — the executor
+// computes carried imports at commit (ADR-0003).
+func usesOf(node ast.Node, importLocals map[string]bool) []string {
+	var out []string
+	seen := make(map[string]bool)
+	ast.Inspect(node, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok &&
+				id.Obj == nil && importLocals[id.Name] && !seen[id.Name] {
+				seen[id.Name] = true
+				out = append(out, id.Name)
+			}
+		}
+		return true
+	})
+	return out
+}
+
+// renderAnalysis assembles the full Markdown map for one file.
+func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string {
+	facts := collectFacts(file)
+
+	var lines []declLine
+	var recvOrder []string
+	methodsByRecv := make(map[string][]string)
+	seenMethod := make(map[string]map[string]bool)
+	addMethod := func(recv, name string) {
+		if seenMethod[recv] == nil {
+			seenMethod[recv] = make(map[string]bool)
+			recvOrder = append(recvOrder, recv)
+		}
+		if !seenMethod[recv][name] {
+			seenMethod[recv][name] = true
+			methodsByRecv[recv] = append(methodsByRecv[recv], name)
+		}
+	}
+
+	for _, d := range file.Decls {
+		switch x := d.(type) {
+		case *ast.FuncDecl:
+			recvType, recvVar, nodeID := "", "", x.Name.Name
+			if x.Recv != nil && len(x.Recv.List) > 0 {
+				recvType = receiverBaseName(x.Recv.List[0].Type)
+				if len(x.Recv.List[0].Names) > 0 {
+					recvVar = x.Recv.List[0].Names[0].Name
+				}
+				nodeID = recvType + "." + x.Name.Name
+				if recvType != "" {
+					addMethod(recvType, x.Name.Name)
+				}
+			}
+			lines = append(lines, declLine{
+				nodeID:   nodeID,
+				sig:      funcSignature(fset, x),
+				startLn:  fset.Position(x.Pos()).Line,
+				endLn:    fset.Position(x.End()).Line,
+				uses:     usesOf(x, facts.importLocals),
+				refs:     refsOf(x, refCtx{facts, recvVar, recvType, nodeID, fieldNameKeys(x)}),
+				exported: ast.IsExported(x.Name.Name),
+			})
+		case *ast.GenDecl:
+			if x.Tok == token.IMPORT {
+				continue
+			}
+			var iotaNames []string
+			if isIotaConstBlock(x) {
+				iotaNames = genDeclValueNames(x)
+			}
+			for _, s := range x.Specs {
+				switch ss := s.(type) {
+				case *ast.TypeSpec:
+					nodeID := ss.Name.Name
+					lines = append(lines, declLine{
+						nodeID:   nodeID,
+						sig:      typeSignature(fset, ss),
+						startLn:  fset.Position(ss.Pos()).Line,
+						endLn:    fset.Position(ss.End()).Line,
+						uses:     usesOf(ss, facts.importLocals),
+						refs:     refsOf(ss, refCtx{facts, "", "", nodeID, fieldNameKeys(ss)}),
+						exported: ast.IsExported(nodeID),
+					})
+				case *ast.ValueSpec:
+					// refs/uses are spec-level (values may be shared); each
+					// declared name gets its own line so the line set matches
+					// the declKeys vocabulary, with self filtered per name.
+					specRefs := refsOf(ss, refCtx{facts, "", "", "", fieldNameKeys(ss)})
+					specUses := usesOf(ss, facts.importLocals)
+					start := fset.Position(ss.Pos()).Line
+					end := fset.Position(ss.End()).Line
+					for _, n := range ss.Names {
+						if n.Name == "_" {
+							continue
+						}
+						lines = append(lines, declLine{
+							nodeID:    n.Name,
+							sig:       valueSignature(fset, x.Tok, n.Name, ss.Type),
+							startLn:   start,
+							endLn:     end,
+							uses:      specUses,
+							refs:      filterOut(specRefs, n.Name),
+							iotaGroup: iotaNames,
+							exported:  ast.IsExported(n.Name),
+						})
+					}
+				}
+			}
+		}
+	}
+
+	var b strings.Builder
+	sections := []string{header(fileName, file, fset, lines), declarationsSection(fileName, lines)}
+	if s := receiversSection(recvOrder, methodsByRecv); s != "" {
+		sections = append(sections, s)
+	}
+	if s := constraintsSection(fset, file); s != "" {
+		sections = append(sections, s)
+	}
+	if s := cyclesSection(lines); s != "" {
+		sections = append(sections, s)
+	}
+	b.WriteString(strings.Join(sections, "\n\n"))
+	b.WriteString("\n")
+	return b.String()
+}
+
+func header(fileName string, file *ast.File, fset *token.FileSet, lines []declLine) string {
+	exported := 0
+	for _, l := range lines {
+		if l.exported {
+			exported++
+		}
+	}
+	total := len(lines)
+	nLines := fset.File(file.Pos()).LineCount()
+	return fmt.Sprintf("# analyze %s\n\n%s — %d lines, %d decls (%d exported, %d unexported)",
+		fileName, file.Name.Name, nLines, total, exported, total-exported)
+}
+
+func declarationsSection(fileName string, lines []declLine) string {
+	var b strings.Builder
+	b.WriteString("## Declarations\n")
+	for _, l := range lines {
+		b.WriteString("\n")
+		b.WriteString(fileName)
+		b.WriteString(", ")
+		b.WriteString(l.sig)
+		fmt.Fprintf(&b, "  @%d,%d", l.startLn, l.endLn)
+		if len(l.uses) > 0 {
+			b.WriteString("  uses:" + strings.Join(l.uses, ","))
+		}
+		if len(l.refs) > 0 {
+			b.WriteString("  refs:" + strings.Join(l.refs, ","))
+		}
+		if len(l.iotaGroup) > 0 {
+			b.WriteString("  iota-group:" + strings.Join(l.iotaGroup, ","))
+		}
+	}
+	return b.String()
+}
+
+func receiversSection(recvOrder []string, methodsByRecv map[string][]string) string {
+	if len(recvOrder) == 0 {
+		return ""
+	}
+	width := 0
+	for _, r := range recvOrder {
+		if len(r) > width {
+			width = len(r)
+		}
+	}
+	var b strings.Builder
+	b.WriteString("## Receivers\n")
+	for _, r := range recvOrder {
+		ms := methodsByRecv[r]
+		fmt.Fprintf(&b, "\n%-*s  %s (%d)", width, r, strings.Join(ms, " "), len(ms))
+	}
+	return b.String()
+}
+
+func constraintsSection(fset *token.FileSet, file *ast.File) string {
+	var entries []string
+	// iota const blocks.
+	for _, d := range file.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok == token.IMPORT || !isIotaConstBlock(gd) {
+			continue
+		}
+		names := strings.Join(genDeclValueNames(gd), ",")
+		entries = append(entries, fmt.Sprintf("iota   %s @%d,%d  splitting the const block changes iota values",
+			names, fset.Position(gd.Pos()).Line, fset.Position(gd.End()).Line))
+	}
+	// init functions.
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name == nil || fn.Name.Name != "init" {
+			continue
+		}
+		entries = append(entries, fmt.Sprintf("init   init @%d,%d  runs in file+source order; moving reorders package init",
+			fset.Position(fn.Pos()).Line, fset.Position(fn.End()).Line))
+	}
+	// file-level build constraints (single-file mode: the whole file carries them).
+	for _, group := range file.Comments {
+		if group.Pos() > file.Package {
+			break
+		}
+		for _, c := range group.List {
+			text := strings.TrimSpace(c.Text)
+			if isBuildConstraintLine(text) {
+				entries = append(entries, fmt.Sprintf("build  %s @%d  whole file carries this constraint; any sink must carry it too",
+					text, fset.Position(c.Pos()).Line))
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	return "## Constraints\n\n" + strings.Join(entries, "\n")
+}
+
+func cyclesSection(lines []declLine) string {
+	nodes := make([]string, len(lines))
+	edges := make(map[string][]string, len(lines))
+	for i, l := range lines {
+		nodes[i] = l.nodeID
+		edges[l.nodeID] = l.refs
+	}
+	comps := stronglyConnected(nodes, edges)
+	if len(comps) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("## Cycles (cannot be separated)\n")
+	for _, comp := range comps {
+		b.WriteString("\n" + strings.Join(comp, " ↔ "))
+	}
+	return b.String()
+}
+
+// funcSignature renders a func or method signature with type-only parameter
+// and result lists (go tool api style), the receiver shown as its base type.
+func funcSignature(fset *token.FileSet, fn *ast.FuncDecl) string {
+	var b strings.Builder
+	if fn.Recv != nil && len(fn.Recv.List) > 0 {
+		b.WriteString("method (" + receiverBaseName(fn.Recv.List[0].Type) + ") " + fn.Name.Name)
+	} else {
+		b.WriteString("func " + fn.Name.Name)
+	}
+	b.WriteString("(" + strings.Join(fieldTypes(fset, fn.Type.Params), ", ") + ")")
+	results := fieldTypes(fset, fn.Type.Results)
+	switch len(results) {
+	case 0:
+	case 1:
+		b.WriteString(" " + results[0])
+	default:
+		b.WriteString(" (" + strings.Join(results, ", ") + ")")
+	}
+	return b.String()
+}
+
+// fieldTypes flattens a field list to one type string per declared name
+// (an unnamed field contributes one), dropping parameter names.
+func fieldTypes(fset *token.FileSet, fl *ast.FieldList) []string {
+	if fl == nil {
+		return nil
+	}
+	var out []string
+	for _, f := range fl.List {
+		t := oneLine(exprString(fset, f.Type))
+		n := len(f.Names)
+		if n == 0 {
+			n = 1
+		}
+		for range n {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func typeSignature(fset *token.FileSet, ts *ast.TypeSpec) string {
+	name := ts.Name.Name
+	if ts.Assign != 0 {
+		return "type " + name + " = " + oneLine(exprString(fset, ts.Type))
+	}
+	switch ts.Type.(type) {
+	case *ast.StructType:
+		return "type " + name + " struct"
+	case *ast.InterfaceType:
+		return "type " + name + " interface"
+	}
+	return "type " + name + " " + oneLine(exprString(fset, ts.Type))
+}
+
+func valueSignature(fset *token.FileSet, tok token.Token, name string, typ ast.Expr) string {
+	kw := "var"
+	if tok == token.CONST {
+		kw = "const"
+	}
+	if typ != nil {
+		return kw + " " + name + " " + oneLine(exprString(fset, typ))
+	}
+	return kw + " " + name
+}
+
+func exprString(fset *token.FileSet, e ast.Expr) string {
+	var b strings.Builder
+	_ = printer.Fprint(&b, fset, e)
+	return b.String()
+}
+
+// oneLine collapses internal whitespace runs (including the newlines
+// go/printer may emit for inline struct/interface types) to single spaces so
+// every declaration stays on one line.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// genDeclValueNames returns every non-blank declared name across a value
+// GenDecl's specs, in source order.
+func genDeclValueNames(gd *ast.GenDecl) []string {
+	var names []string
+	for _, s := range gd.Specs {
+		if vs, ok := s.(*ast.ValueSpec); ok {
+			for _, n := range vs.Names {
+				if n.Name != "_" {
+					names = append(names, n.Name)
+				}
+			}
+		}
+	}
+	return names
+}
+
+func filterOut(s []string, drop string) []string {
+	out := s[:0:0]
+	for _, v := range s {
+		if v != drop {
+			out = append(out, v)
+		}
+	}
+	return out
+}

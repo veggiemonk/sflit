@@ -103,6 +103,22 @@ Examples:
   # Reversal: moved a declaration and regret it? Swap source and sink to move it back
   sflit -source small.go -regex '^Filter' -sink big.go -move
 
+Analyze (read-only structural map for split planning):
+  sflit -analyze <file.go>
+      Print a go-api-style Markdown map of the file to stdout and exit.
+      Read-only: no locks, no commit, AST only. One line per top-level
+      declaration (exported AND unexported) carrying its @start,end line
+      span, the package-level names it references (refs:, the cohesion
+      signal for clustering), and the imports it uses (uses:, advisory).
+      Followed by a Receivers list, a Constraints list of move-blocking
+      hazards (iota const blocks, init functions, file build constraints),
+      and a Cycles list of mutually-recursive declarations. Every signature
+      round-trips to a selector key (strip receiver *, drop params), so the
+      map's lines name the declarations directly. refs/uses are resolved
+      syntactically and share the file-local false-edge caveat of the
+      stranded-refs check (a shadowing local can mis-edge). Currently a
+      single .go file only; directory/package mode is planned.
+
 Other:
   -v, -version, --version  Print version information
   --tool-schema  Print JSON tool definition with examples (for agent integration)
