@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -312,30 +313,100 @@ func TestAnalyzeJSON_WriteGo(t *testing.T) {
 		t.Errorf("commit.lockAll refs missing commit.lockSnaps; refs: %v", lockAll.Refs)
 	}
 
-	// Key round-trip: every declaration the JSON names must appear in the
-	// Markdown map in its rendered form (methods as "(recv) name", everything
-	// else by its verbatim key).
+	// Key round-trip: the JSON and Markdown projections of the shared
+	// declaration walk must name the EXACT same decl set, in both directions.
 	mdOut, err := analyzeTarget("write.go")
 	if err != nil {
 		t.Fatalf("analyzeTarget(write.go): %v", err)
 	}
-	for _, d := range got.Declarations {
-		if needle := markdownNeedle(d); !strings.Contains(mdOut, needle) {
-			t.Errorf("JSON decl %q not found in Markdown output (needle %q)", d.Key, needle)
-		}
+	assertSameDeclKeys(t, got, mdOut, "write.go")
+}
+
+// assertSameDeclKeys asserts the JSON map (got) and the Markdown map (md) name
+// the exact same set of declaration keys — both directions, so a dropped JSON
+// decl is caught even when a spurious add keeps the count equal. fileName is
+// the per-line prefix the Markdown decl lines carry ("<file>, <sig>  @s,e …").
+func assertSameDeclKeys(t *testing.T, got analyzeJSON, md, fileName string) {
+	t.Helper()
+	jsonKeys := make(map[string]bool, len(got.Declarations))
+	for i := range got.Declarations {
+		jsonKeys[got.Declarations[i].Key] = true
+	}
+	mdKeys := markdownDeclKeys(md, fileName)
+	if !maps.Equal(jsonKeys, mdKeys) {
+		t.Errorf(
+			"declaration key sets differ between JSON and Markdown:\n  in JSON only:     %v\n  in Markdown only: %v\nMarkdown:\n%s",
+			keysOnlyIn(jsonKeys, mdKeys),
+			keysOnlyIn(mdKeys, jsonKeys),
+			md,
+		)
 	}
 }
 
-// markdownNeedle returns the substring the Markdown map renders for d. A method
-// key is "recv.name" but the Markdown prints it as "(recv) name"; every other
-// declaration's key appears verbatim. (The old check searched for the raw key,
-// which only matched methods by coincidence when another decl's refs: line
-// happened to mention them.)
-func markdownNeedle(d analyzeDecl) string {
-	if d.Kind == "method" {
-		return "(" + d.Receiver + ") " + d.Name
+// markdownDeclKeys parses the "<file>, <sig>  @s,e …" declaration lines of the
+// Markdown map into the same key vocabulary the JSON `key` field uses, so the
+// two projections can be compared as sets. Lines that do not start with the
+// file prefix (the Receivers/Constraints/Cycles sections, headers) are skipped.
+func markdownDeclKeys(md, fileName string) map[string]bool {
+	prefix := fileName + ", "
+	keys := map[string]bool{}
+	for line := range strings.SplitSeq(md, "\n") {
+		rest, ok := strings.CutPrefix(line, prefix)
+		if !ok {
+			continue
+		}
+		sig, _, _ := strings.Cut(rest, "  @")
+		keys[markdownDeclKey(sig)] = true
 	}
-	return d.Key
+	return keys
+}
+
+// markdownDeclKey maps a rendered Markdown signature back to the JSON `key`,
+// mirroring declFact.key() in reverse. The receiver and func/type names carry
+// type params in the Markdown ("(Repo[T]) Add", "func Map[T any]", "type
+// Box[T] struct") but the JSON key uses the base name ("Repo.Add", "Map",
+// "type Box"); leadingIdent stops at the first '[' so both sides agree.
+func markdownDeclKey(sig string) string {
+	switch {
+	case strings.HasPrefix(sig, "method ("):
+		rest := sig[len("method ("):]
+		i := strings.IndexByte(rest, ')')
+		recv := leadingIdent(rest[:i])
+		name := leadingIdent(strings.TrimSpace(rest[i+1:]))
+		return recv + "." + name
+	case strings.HasPrefix(sig, "func "):
+		return leadingIdent(sig[len("func "):])
+	case strings.HasPrefix(sig, "type "):
+		return "type " + leadingIdent(sig[len("type "):])
+	case strings.HasPrefix(sig, "var "):
+		return "var " + leadingIdent(sig[len("var "):])
+	case strings.HasPrefix(sig, "const "):
+		return "const " + leadingIdent(sig[len("const "):])
+	}
+	return sig
+}
+
+// leadingIdent returns the identifier at the start of s, stopping at the first
+// space, '(' or '[': "Box[T any] struct" → "Box"; "newApp(string) App" →
+// "newApp"; "init()" → "init"; "App struct" → "App".
+func leadingIdent(s string) string {
+	if i := strings.IndexAny(s, " (["); i >= 0 {
+		return s[:i]
+	}
+	return s
+}
+
+// keysOnlyIn returns the keys present in a but not b, sorted for stable test
+// diagnostics.
+func keysOnlyIn(a, b map[string]bool) []string {
+	var only []string
+	for k := range a {
+		if !b[k] {
+			only = append(only, k)
+		}
+	}
+	slices.Sort(only)
+	return only
 }
 
 // TestAnalyzeJSON_FixtureAllFacts verifies the full fact set (receivers,
@@ -382,9 +453,10 @@ func TestAnalyzeJSON_FixtureAllFacts(t *testing.T) {
 	}
 }
 
-// TestAnalyzeJSON_DeclKeysMatchMarkdown checks that every key in the JSON
-// structural map appears verbatim in the corresponding Markdown output for
-// the analyzeFixture source. This is the round-trip guarantee.
+// TestAnalyzeJSON_DeclKeysMatchMarkdown checks that the JSON structural map and
+// the Markdown map name the exact same declaration set for the analyzeFixture
+// source — both directions, so a dropped (or spuriously added) decl on either
+// side fails the round-trip guarantee.
 func TestAnalyzeJSON_DeclKeysMatchMarkdown(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "app.go")
@@ -404,11 +476,47 @@ func TestAnalyzeJSON_DeclKeysMatchMarkdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("analyzeTarget: %v", err)
 	}
-	for _, d := range got.Declarations {
-		if needle := markdownNeedle(d); !strings.Contains(mdOut, needle) {
-			t.Errorf("JSON decl %q absent from Markdown output (needle %q):\n%s", d.Key, needle, mdOut)
-		}
+	assertSameDeclKeys(t, got, mdOut, "app.go")
+}
+
+// analyzeGenericFixture exercises generic-receiver methods (value and pointer)
+// and a generic func, where the Markdown renders the type params — "(Repo[T])
+// Add", "func Map[T, U any]" — but the JSON key uses the base name —
+// "Repo.Add", "Map". This is the case the old one-directional needle check got
+// wrong: it reconstructed "(Repo) Add" and would never have matched.
+const analyzeGenericFixture = `package demo
+
+type Repo[T any] struct{ items []T }
+
+func (r Repo[T]) Add(x T) { r.items = append(r.items, x) }
+
+func (r *Repo[T]) Len() int { return len(r.items) }
+
+func Map[T, U any](xs []T, f func(T) U) []U { return nil }
+`
+
+// TestAnalyzeJSON_GenericReceiverRoundTrip pins the decl-key round-trip for a
+// fixture with generic receivers and a generic func, covering the type-param
+// rendering gap between the Markdown (Repo[T]) and JSON (Repo) projections.
+func TestAnalyzeJSON_GenericReceiverRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "repo.go")
+	if err := os.WriteFile(p, []byte(analyzeGenericFixture), 0o600); err != nil {
+		t.Fatal(err)
 	}
+	raw, err := analyzeTargetJSON(p)
+	if err != nil {
+		t.Fatalf("analyzeTargetJSON: %v", err)
+	}
+	var got analyzeJSON
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	mdOut, err := analyzeTarget(p)
+	if err != nil {
+		t.Fatalf("analyzeTarget: %v", err)
+	}
+	assertSameDeclKeys(t, got, mdOut, "repo.go")
 }
 
 // TestAnalyzeJSON_DirectoryReturnsUsageError mirrors the Markdown path: a

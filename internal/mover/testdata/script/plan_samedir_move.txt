@@ -14,10 +14,16 @@ cmp big.go big.go.orig
 stderr 'move is false'
 ! exists a.go
 
-# With move:true the same split is accepted.
+# With move:true the same split is accepted, and it must be a real MOVE: FilterA
+# leaves the source and lands in the sink. A copy-instead-of-move — the exact
+# data duplication the same-dir guard exists to prevent — would leave FilterA in
+# big.go and pass an exists-only check, so assert both ends of the move.
 exec sflit -plan moveplan.json -json
 stdout '"sink": "a.go"'
 exists a.go
+grep 'func FilterA' a.go
+! grep 'func FilterA' big.go
+grep 'func Other' big.go
 
 -- big.go --
 package p
