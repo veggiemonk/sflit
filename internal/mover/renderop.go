@@ -132,47 +132,27 @@ func (p *renderOp) applyMove() {
 	if !p.Move {
 		return
 	}
-	dropDecls := make(map[ast.Decl]bool, len(p.extracted))
-	dropSpecs := make(map[ast.Spec]bool)
-	// dropNames is index-based (not name-based) because trimValueSpec must
-	// align Values slices by position, not by identifier string.
-	dropNames := make(map[*ast.ValueSpec]map[int]bool)
-	editedGroups := make(map[*ast.GenDecl]bool)
+	tc := p.classifyTravel()
+
+	// Comment groups travelling with any match never print twice.
 	consumed := make(map[*ast.CommentGroup]bool)
 	for _, e := range p.extracted {
 		for _, cg := range e.LeadComms {
 			consumed[cg] = true
 		}
-		o := e.Origin
-		if o == nil {
-			dropDecls[e.Decl] = true
-			continue
-		}
-		editedGroups[o.Decl] = true
-		if o.Names == nil {
-			dropSpecs[o.Spec] = true
-			continue
-		}
-		vs, ok := o.Spec.(*ast.ValueSpec)
-		if !ok {
-			continue
-		}
-		if dropNames[vs] == nil {
-			dropNames[vs] = make(map[int]bool, len(o.Names))
-		}
-		for _, j := range o.Names {
-			dropNames[vs][j] = true
-		}
 	}
 
-	for gd := range editedGroups {
+	// tc.decls already holds the whole-decl drops (e.Origin == nil); emptied
+	// narrowed groups join them below. tc is locally owned, so reusing its
+	// decls set as the drop set is safe.
+	for gd := range tc.groups {
 		kept := gd.Specs[:0]
 		for _, s := range gd.Specs {
-			if dropSpecs[s] {
+			if tc.specs[s] {
 				continue
 			}
-			if vs, ok := s.(*ast.ValueSpec); ok && dropNames[vs] != nil {
-				trimValueSpec(vs, dropNames[vs])
+			if vs, ok := s.(*ast.ValueSpec); ok && tc.names[vs] != nil {
+				trimValueSpec(vs, tc.names[vs])
 			}
 			kept = append(kept, s)
 		}
@@ -180,12 +160,12 @@ func (p *renderOp) applyMove() {
 		if len(gd.Specs) == 0 {
 			// Defensive: selection emits a whole-decl match when every
 			// spec matches, so a narrowed group always keeps >= 1 spec.
-			dropDecls[gd] = true
+			tc.decls[gd] = true
 		}
 	}
 
-	if len(dropDecls) > 0 {
-		p.SrcFile.Decls = removeDecls(p.SrcFile.Decls, dropDecls)
+	if len(tc.decls) > 0 {
+		p.SrcFile.Decls = removeDecls(p.SrcFile.Decls, tc.decls)
 	}
 	if len(consumed) > 0 {
 		kept := p.SrcFile.Comments[:0]
@@ -198,43 +178,79 @@ func (p *renderOp) applyMove() {
 	}
 }
 
-// travelSet returns the set of declarations/specs that travel with the
-// selection and the per-ValueSpec name maps for narrowed specs.
-// Used by validateNoStrandedRefs for reference-tracking at the spec level.
-//
-// Classification rules:
-//   - e.Origin == nil, non-GenDecl: the whole FuncDecl travels
-//   - e.Origin == nil, GenDecl: each spec in the group travels individually
-//     (spec-level granularity, unlike applyMove which drops the whole GenDecl)
-//   - e.Origin.Names == nil: whole spec travels
-//   - otherwise: only named indices of a ValueSpec travel (narrowed match)
-func (p renderOp) travelSet() (travelling map[any]bool, travellingNames map[*ast.ValueSpec]map[string]bool) {
-	travelling = make(map[any]bool, len(p.extracted))
-	travellingNames = make(map[*ast.ValueSpec]map[string]bool)
+// travelClass is the one classification of p.extracted: which whole decls,
+// whole specs, and narrowed ValueSpec name-indices travel with the selection.
+// Both [renderOp.applyMove] (source-AST mutation) and [renderOp.travelSet]
+// (reference tracking for validateNoStrandedRefs) derive their views from a
+// single classifyTravel pass, so the e.Origin/o.Names switch lives in exactly
+// one place. Indices — not names — are the canonical narrowed key, because
+// applyMove's trimValueSpec aligns ValueSpec.Values to Names by position;
+// names are cheap to derive (vs.Names[j].Name) for the reference walk.
+type travelClass struct {
+	decls  map[ast.Decl]bool               // e.Origin == nil: whole decl travels
+	specs  map[ast.Spec]bool               // e.Origin.Names == nil: whole spec travels
+	names  map[*ast.ValueSpec]map[int]bool // narrowed: matched name indices travel
+	groups map[*ast.GenDecl]bool           // GenDecls touched by a spec-level edit
+}
+
+// classifyTravel runs the single classification pass over p.extracted.
+func (p renderOp) classifyTravel() travelClass {
+	tc := travelClass{
+		decls:  make(map[ast.Decl]bool, len(p.extracted)),
+		specs:  make(map[ast.Spec]bool),
+		names:  make(map[*ast.ValueSpec]map[int]bool),
+		groups: make(map[*ast.GenDecl]bool),
+	}
 	for _, e := range p.extracted {
 		o := e.Origin
 		switch {
 		case o == nil:
-			if gd, ok := e.Decl.(*ast.GenDecl); ok {
-				for _, s := range gd.Specs {
-					travelling[s] = true
-				}
-				continue
-			}
-			travelling[e.Decl] = true
+			tc.decls[e.Decl] = true
 		case o.Names == nil:
-			travelling[o.Spec] = true
+			tc.groups[o.Decl] = true
+			tc.specs[o.Spec] = true
 		default:
+			tc.groups[o.Decl] = true
 			vs, ok := o.Spec.(*ast.ValueSpec)
 			if !ok {
 				continue
 			}
-			if travellingNames[vs] == nil {
-				travellingNames[vs] = make(map[string]bool, len(o.Names))
+			if tc.names[vs] == nil {
+				tc.names[vs] = make(map[int]bool, len(o.Names))
 			}
 			for _, j := range o.Names {
-				travellingNames[vs][vs.Names[j].Name] = true
+				tc.names[vs][j] = true
 			}
+		}
+	}
+	return tc
+}
+
+// travelSet adapts classifyTravel for validateNoStrandedRefs, which tracks
+// references at the spec level via ast.Object: it returns the set of
+// declarations/specs that travel and the per-ValueSpec name maps for narrowed
+// specs. A whole-decl match on a GenDecl expands to each spec individually
+// (spec-level granularity, unlike applyMove which drops the whole GenDecl).
+func (p renderOp) travelSet() (travelling map[any]bool, travellingNames map[*ast.ValueSpec]map[string]bool) {
+	tc := p.classifyTravel()
+	travelling = make(map[any]bool, len(tc.decls)+len(tc.specs))
+	travellingNames = make(map[*ast.ValueSpec]map[string]bool, len(tc.names))
+	for d := range tc.decls {
+		if gd, ok := d.(*ast.GenDecl); ok {
+			for _, s := range gd.Specs {
+				travelling[s] = true
+			}
+			continue
+		}
+		travelling[d] = true
+	}
+	for s := range tc.specs {
+		travelling[s] = true
+	}
+	for vs, idx := range tc.names {
+		travellingNames[vs] = make(map[string]bool, len(idx))
+		for j := range idx {
+			travellingNames[vs][vs.Names[j].Name] = true
 		}
 	}
 	return travelling, travellingNames

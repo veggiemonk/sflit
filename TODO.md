@@ -59,13 +59,6 @@ Entry format:
 - **Why deferred:** behavior change to a released rejection; interacts with filename-implied constraints (`_linux.go`, `_test.go` suffixes) which the constraint-line copy would not cover. Surfaced while pinning the branch in the test-improvement batch; the pin records current behavior, not desired behavior.
 - **Acceptance:** new sinks receive the source's constraint lines, the rejection branch only fires for existing sinks, filename-implied constraint mismatches are rejected with a red test per direction, help/schema/CHANGELOG updated, golden refreshed.
 
-## Unify applyMove's travel classification with Plan.travelSet
-
-- **Kind:** deferred improvement.
-- **Context:** the 2026-06-12 cleanup batch extracted `Plan.travelSet()` (plan.go) and `validateNoStrandedRefs` now consumes it, but `applyMove` still runs its own index-based classification loop: `trimValueSpec` needs positional indices into `ValueSpec.Names`/`Values`, while `travelSet` returns name-keyed maps. The classification switch (`e.Origin == nil` / `o.Names == nil` / narrowed) therefore still exists in two shapes.
-- **Why deferred:** full unification means reworking `applyMove`'s drop bookkeeping around indices derived from the shared helper; ADR-0001's batch mode will rework `applyMove` anyway — do both in one pass.
-- **Acceptance:** one classification switch; `applyMove` derives its index maps from the shared helper (or the helper returns indices); full suite stays green.
-
 ## Remaining findings from the 2026-06 multi-agent quality review
 
 - **Kind:** deferred improvement (explicitly scoped out of the agreed fix sequence — "only if the user asks / time permits").
