@@ -12,6 +12,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // errConflict reports that a file changed, appeared, or vanished between
@@ -114,11 +116,12 @@ func (c commit) checkInvariants() error {
 // Symlink aliases are not resolved (filepath.EvalSymlinks fails on
 // not-yet-existing sinks).
 //
-// On case-insensitive volumes (macOS APFS default) two differently-spelled
-// paths can name the same sidecar inode. canonicalLockOrder sorts by the
-// case-folded primary key so both spellings sort to the same position
-// relative to all other paths (no AB-BA deadlock). Within a folded-equal
-// run, lockAll probes each new path's sidecar via os.SameFile against every
+// On case- and normalization-insensitive volumes (macOS APFS default) two
+// differently-spelled paths (case or NFC/NFD) can name the same sidecar inode.
+// canonicalLockOrder sorts by the folded primary key (foldKey) so both
+// spellings sort to the same position relative to all other paths (no AB-BA
+// deadlock). Within a folded-equal run, lockAll probes each new path's sidecar
+// via os.SameFile against every
 // lock already held in that run; if the sidecar is the same file, the lock
 // is already held and the new path is skipped. The probe is race-free: only
 // the holder unlinks a sidecar, and we ARE the holder of the compared lock,
@@ -142,10 +145,10 @@ func (c commit) lockAll() (release func(), err error) {
 	}
 	for i, p := range paths {
 		// Within a folded-equal run, check whether this path's sidecar is
-		// already held (case-insensitive alias of an earlier path). The
-		// comparison walks held, not paths: a skipped alias never enters
-		// held, so the two lists do not stay index-aligned.
-		if i > 0 && strings.EqualFold(p, paths[i-1]) {
+		// already held (a case- or normalization-aliased spelling of an
+		// earlier path). The comparison walks held, not paths: a skipped alias
+		// never enters held, so the two lists do not stay index-aligned.
+		if i > 0 && foldKey(p) == foldKey(paths[i-1]) {
 			lp := lockPath(p)
 			//nolint:gosec // probe for identity dedup; mode matches acquireFileLockInfo
 			probe, probeErr := os.OpenFile(filepath.Clean(lp), os.O_CREATE|os.O_RDONLY, 0o644)
@@ -157,7 +160,7 @@ func (c commit) lockAll() (release func(), err error) {
 					// The current folded-equal run is the tail of held: sorting
 					// groups folded-equal paths adjacently and held appends in
 					// acquisition order.
-					for k := len(held) - 1; k >= 0 && strings.EqualFold(held[k].path, p); k-- {
+					for k := len(held) - 1; k >= 0 && foldKey(held[k].path) == foldKey(p); k-- {
 						if os.SameFile(probeInfo, held[k].info) {
 							alreadyHeld = true
 							break
@@ -179,23 +182,37 @@ func (c commit) lockAll() (release func(), err error) {
 	return release, nil
 }
 
+// foldKey returns the single comparison key that decides which path spellings
+// name one file on a case- and normalization-insensitive volume (macOS APFS
+// default). It folds two independent aliasings the volume collapses but byte
+// comparison does not: Unicode normalization (NFC vs NFD spellings of one
+// accented name — "café" as one code point vs 'e'+combining acute) via
+// norm.NFC, then case via strings.ToLower. NFC must run first: it converges the
+// byte representations so ToLower then operates on identical input. The fold is
+// not the volume's exact rule, but any fold every process computes identically
+// yields a consistent result — exactness is irrelevant for agreement. This is
+// the canonicalization shared by the lock layer (canonicalLockOrder, lockAll)
+// and the pre-stat path-identity guards (pathFoldKey).
+func foldKey(path string) string {
+	return strings.ToLower(norm.NFC.String(path))
+}
+
 // canonicalLockOrder returns the lock-acquisition sequence for snaps:
-// absolute paths, sorted by (strings.ToLower(abs), abs), deduplicated by
-// exact string. Canonicalizing before sorting is what makes the order agree
-// across processes that spelled the same files differently (cwd-relative vs
-// absolute) — sorting the raw spellings reintroduces the e0ab1ed AB-BA
-// deadlock.
+// absolute paths, sorted by (foldKey(abs), abs), deduplicated by exact string.
+// Canonicalizing before sorting is what makes the order agree across processes
+// that spelled the same files differently (cwd-relative vs absolute) — sorting
+// the raw spellings reintroduces the e0ab1ed AB-BA deadlock.
 //
-// The case-folded primary key closes a second AB-BA variant on
-// case-insensitive volumes (macOS APFS default): two runs spelling the same
-// two files with different case ('B' vs 'b') sort them in opposite byte-wise
-// orders and deadlock in untimed flock. Sorting by (ToLower, raw) gives one
-// global total order on every platform: on case-insensitive volumes the two
-// spellings of one file order identically vs everything else; on
-// case-sensitive volumes genuinely distinct case-differing files get a
-// deterministic order from the raw tiebreak. ToLower is not APFS's exact
-// folding, but any fold that all processes compute identically yields a
-// consistent order — exactness is irrelevant.
+// The folded primary key closes two more AB-BA variants on insensitive volumes
+// (macOS APFS default), where two runs spell one file differently — by case
+// ('B' vs 'b') or by Unicode normalization (NFC vs NFD of an accented name) —
+// and a byte-wise sort, with a third path sorting between the two spellings,
+// orders them in opposite sequences and deadlocks in untimed flock. Sorting by
+// (foldKey, raw) gives one global total order: on insensitive volumes the two
+// spellings of one file order identically vs everything else; on sensitive
+// volumes genuinely distinct files that merely fold together get a
+// deterministic order from the raw tiebreak. See foldKey for why folding need
+// not match the volume's exact rule.
 func canonicalLockOrder(snaps []fileSnapshot) ([]string, error) {
 	paths := make([]string, 0, len(snaps))
 	for _, s := range snaps {
@@ -206,9 +223,9 @@ func canonicalLockOrder(snaps []fileSnapshot) ([]string, error) {
 		paths = append(paths, p)
 	}
 	sort.Slice(paths, func(i, j int) bool {
-		li, lj := strings.ToLower(paths[i]), strings.ToLower(paths[j])
-		if li != lj {
-			return li < lj
+		fi, fj := foldKey(paths[i]), foldKey(paths[j])
+		if fi != fj {
+			return fi < fj
 		}
 		return paths[i] < paths[j]
 	})

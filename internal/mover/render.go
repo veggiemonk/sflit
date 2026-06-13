@@ -120,13 +120,11 @@ func injectFileHeader(header string, b []byte) []byte {
 func carryNamedImports(filename string, combined []byte, src *ast.File, blanks []string) ([]byte, error) {
 	type aliased struct{ name, path string }
 	var named []aliased
-	for _, imp := range src.Imports {
-		name, path, err := namedImport(imp)
-		if err != nil {
-			return nil, err
-		}
-		if name != "" {
-			named = append(named, aliased{name, path})
+	for _, b := range importBindings(src) {
+		// Only explicitly-aliased imports are carried: goimports re-derives
+		// unaliased ones from the moved identifiers.
+		if b.explicit {
+			named = append(named, aliased{b.name, b.path})
 		}
 	}
 	for _, path := range blanks {

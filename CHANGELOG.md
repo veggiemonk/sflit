@@ -105,6 +105,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Import-collision validation now covers unaliased imports, closing four
+  holes that wrote broken or miscompiled sinks. The alias-only check missed:
+  a sink `import "fmt"` colliding with a source `import fmt "other/path"`
+  (redeclaration); a source `import "fmt"` whose use silently rebinds to a
+  sink alias `fmt "other/path"` (wrong package); a moved `func fmt` shadowing
+  a sink's unaliased `import "fmt"` (goimports prunes it, exit 0 with a broken
+  sink); and the mirror, a sink decl shadowing the moved code's unaliased
+  import. The local name of an unaliased import is guessed from its path
+  (goimports' heuristic), so the check can over-reject when a package's name
+  differs from its path base — escape hatch: add an explicit alias. One
+  `importBindings` predicate now drives validation, import carrying
+  (`carryNamedImports`), and `analyze`'s import-local set.
+- Lock ordering and the not-yet-existing path-identity guards are now
+  Unicode-normalization aware (`golang.org/x/text/unicode/norm`). On
+  normalization-insensitive volumes (macOS APFS) the NFC and NFD spellings of
+  one accented filename (e.g. `café.go`) name the same inode but compared
+  unequal under the previous case-only fold: two concurrent runs could lock
+  the same files in opposite orders and deadlock in untimed flock, and two
+  new sinks spelled NFC vs NFD could slip past the duplicate-write guard and
+  clobber one inode at commit. A single `foldKey` (NFC-normalize then
+  case-fold) now drives the lock-sort key, the `lockAll` dedup probe, and
+  `pathFoldKey` (`sameFile`/`checkInvariants`/`dirIdentity`).
 - A plan entry's `header` is rejected as a usage error (exit 2) when it
   contains a newline, with the entry attributed (`plan entry N (sink <path>):
   header must be a single line`). Previously a multi-line header rendered as

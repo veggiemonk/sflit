@@ -64,8 +64,15 @@ Blocked splits (copy and move alike):
     moves away: either file would stop compiling. Move the declarations
     together or refactor first. (File-local check: references involving
     sibling files of the source are not seen.)
-  - Splits into a sink that imports a different path under an alias the
-    source also uses are rejected; rename one of the imports first.
+  - Splits are rejected when an import binds a name that collides on the
+    other side: source and sink importing different paths under the same
+    local name, an import whose name a package-level declaration shadows,
+    or a moved declaration whose name shadows a sink import. The local
+    name of an unaliased import is guessed from its path (goimports'
+    heuristic: base element, minus a trailing version and a "go-" prefix),
+    so the check can over-reject when a package's name differs from its
+    path base (e.g. two distinct paths whose base is "template"). Add an
+    explicit alias to one of the imports to disambiguate.
 
 Concurrency:
   Safe to fan out N concurrent invocations on the same files with no

@@ -284,9 +284,10 @@ func TestAnalyzeJSON_WriteGo(t *testing.T) {
 	if got.Package != "mover" {
 		t.Errorf("package = %q, want %q", got.Package, "mover")
 	}
-	// write.go has 9 declarations after the staging.go/commit_build.go split.
-	if len(got.Declarations) != 9 {
-		t.Errorf("declaration count = %d, want 9", len(got.Declarations))
+	// write.go has 10 declarations after the staging.go/commit_build.go split
+	// (foldKey added with the Unicode-normalization lock-fold fix).
+	if len(got.Declarations) != 10 {
+		t.Errorf("declaration count = %d, want 10", len(got.Declarations))
 	}
 	// Verify a known method: commit.lockAll.
 	var lockAll *analyzeDecl

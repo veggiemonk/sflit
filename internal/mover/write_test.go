@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 func TestWritePair_BothSucceed(t *testing.T) {
@@ -676,6 +678,83 @@ func TestCheckInvariants_CaseAliasedVerifyOnlyOverlap(t *testing.T) {
 	err := c.checkInvariants()
 	if err == nil || !strings.Contains(err.Error(), "overlaps written entry") {
 		t.Fatalf("checkInvariants = %v, want verify-only overlap error for case-aliased path", err)
+	}
+}
+
+// TestCanonicalLockOrderNormalizationFolded pins the Unicode-normalization
+// fold in the lock-sort key. APFS is normalization-insensitive: the NFC
+// ("café") and NFD ("café") spellings of café.go name one inode,
+// but are neither byte-equal nor EqualFold-equal. With a third path that
+// sorts BETWEEN the two encodings ("caff.go": byte 'f' is > NFD's 'e' and <
+// NFC's 0xc3), a ToLower-only key sorts the pair in opposite orders across
+// two runs — the AB-BA deadlock ADR-0001 exists to prevent. The fold must
+// drive both spellings to the same position relative to caff.go. Pure (no FS
+// access): proves the sort logic regardless of the runtime volume.
+func TestCanonicalLockOrderNormalizationFolded(t *testing.T) {
+	dir := t.TempDir()
+	nfc := filepath.Join(dir, "café.go")  // café, é as one code point
+	nfd := filepath.Join(dir, "café.go") // café, e + combining acute
+	mid := filepath.Join(dir, "caff.go")  // sorts between NFD and NFC byte-wise
+
+	order1, err := canonicalLockOrder([]fileSnapshot{{path: nfc}, {path: mid}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	order2, err := canonicalLockOrder([]fileSnapshot{{path: nfd}, {path: mid}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(order1) != len(order2) {
+		t.Fatalf("different lengths: %v vs %v", order1, order2)
+	}
+	// sameLogicalPath folds case AND normalization — the café entries name one
+	// file across the two spellings, so each position must agree.
+	sameLogicalPath := func(x, y string) bool {
+		return strings.EqualFold(norm.NFC.String(x), norm.NFC.String(y))
+	}
+	for i := range order1 {
+		if !sameLogicalPath(order1[i], order2[i]) {
+			t.Errorf(
+				"lock order differs at position %d: %q vs %q — "+
+					"NFC/NFD-aliased paths must produce the same acquisition sequence",
+				i, order1[i], order2[i],
+			)
+		}
+	}
+}
+
+// TestCheckInvariants_NormalizationAliasedNewTargets pins the duplicate-write
+// backstop against NFC/NFD aliases (the data-correctness sibling of the lock
+// hang): two commit entries whose paths are NFC vs NFD spellings of one
+// NOT-YET-EXISTING file must be rejected. A ToLower-only pathFoldKey compares
+// them unequal, both pass, and the second rename clobbers the first inode at
+// commit on a normalization-insensitive volume — silent data loss.
+func TestCheckInvariants_NormalizationAliasedNewTargets(t *testing.T) {
+	dir := t.TempDir()
+	c := commit{entries: []commitEntry{
+		{label: "sink1", snap: fileSnapshot{path: filepath.Join(dir, "new", "café.go")}, data: []byte("A")},
+		{label: "sink2", snap: fileSnapshot{path: filepath.Join(dir, "new", "café.go")}, data: []byte("B")},
+	}}
+	err := c.checkInvariants()
+	if err == nil || !strings.Contains(err.Error(), "duplicate write targets") {
+		t.Fatalf("checkInvariants = %v, want duplicate-write-targets error for NFC/NFD-aliased new sinks", err)
+	}
+}
+
+// TestSameFile_NormalizationAliasedNewSink pins the pre-stat fold for a
+// not-yet-existing sink: an NFC source and NFD sink spelling of one new file
+// must be reported as the same file, so the move is rejected before it would
+// clobber one inode. No inode exists yet, so identity rides on the fold key.
+func TestSameFile_NormalizationAliasedNewSink(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "new", "café.go")
+	snk := filepath.Join(dir, "new", "café.go")
+	same, err := sameFile(src, snk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !same {
+		t.Fatalf("sameFile(NFC, NFD) = false, want true for normalization-aliased new sink")
 	}
 }
 
