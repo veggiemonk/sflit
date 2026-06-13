@@ -23,24 +23,46 @@ import (
 var errConflict = errors.New("conflict: file changed since parse")
 
 // commit owns the atomicity of a write against concurrent sflit runs and
-// other writers. It locks every snapshotted file's sidecar in sorted-path
-// order (rules out deadlock between runs locking the same pair), re-reads
-// each pre-image and compares hashes, and only then renames temp files into
-// place. Temp files must be created before locking: writeTempFile may
-// MkdirAll the target directory, and the critical section stays at a
-// re-read plus renames. An empty commit (no snapshots) verifies nothing and
-// takes no locks; it degrades to plain temp+rename.
+// other writers. It locks every written entry's sidecar in sorted-path order
+// (rules out deadlock between runs locking the same pair), re-reads each
+// pre-image and compares hashes, and only then renames temp files into place.
+// Temp files must be created before locking: writeTempFile may MkdirAll the
+// target directory, and the critical section stays at a re-read plus renames.
+// An empty commit (no entries) verifies nothing and takes no locks; it writes
+// nothing.
+//
+// entries is the single source of truth for what is written: every entry
+// carries its own pre-image snapshot (entry.snap), so a written path is
+// locked and verified by construction — there is no parallel "what to write"
+// vs "what to lock/verify" list to keep in sync (ADR-0002 fold). lockAll and
+// verify derive the lock/verify set from entries (see lockSnaps).
 //
 // verifyOnly holds pre-images the rendered bytes were derived from but that
-// this commit never writes (the source, in copy mode). verify checks snaps
-// AND verifyOnly; lockAll locks only snaps. The lock guards the write
-// window; copy never writes the source, so no source sidecar is created.
-// A lock-free re-read+hash verify stays serializable: if the source changes
-// after verify but before the sink rename, the copy is equivalent to one
-// that completed entirely before that change.
+// this commit never writes (the source, in copy mode). verify checks the
+// entries' snapshots AND verifyOnly; lockAll locks only the entries. The lock
+// guards the write window; copy never writes the source, so no source sidecar
+// is created. A lock-free re-read+hash verify stays serializable: if the
+// source changes after verify but before the sink rename, the copy is
+// equivalent to one that completed entirely before that change.
+//
+// beforeRename, if set, runs under the locks after verify and immediately
+// before the rename loop. It is a test seam (mirrors Config.testHookBeforeCommit)
+// for injecting a deterministic post-verify rename failure; nil in production.
 type commit struct {
-	snaps      []fileSnapshot
-	verifyOnly []fileSnapshot
+	entries      []commitEntry
+	verifyOnly   []fileSnapshot
+	beforeRename func()
+}
+
+// lockSnaps returns the pre-image snapshots of every written entry — the set
+// that lockAll locks and verify checks. Derived from entries so "written"
+// and "locked+verified" cannot drift apart.
+func (c commit) lockSnaps() []fileSnapshot {
+	snaps := make([]fileSnapshot, len(c.entries))
+	for i, e := range c.entries {
+		snaps[i] = e.snap
+	}
+	return snaps
 }
 
 // lockAll acquires the sidecar lock of every snapshot path in sorted order
@@ -62,7 +84,7 @@ type commit struct {
 // so its inode binding is stable. The probe fd is closed immediately
 // (never funlocked — that would unlink the shared sidecar under the held lock).
 func (c commit) lockAll() (release func(), err error) {
-	paths, err := canonicalLockOrder(c.snaps)
+	paths, err := canonicalLockOrder(c.lockSnaps())
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +179,7 @@ func canonicalLockOrder(snaps []fileSnapshot) ([]string, error) {
 // (files derived from but not written, e.g. the source in copy mode).
 // Must run under lockAll.
 func (c commit) verify() error {
-	for _, s := range slices.Concat(c.snaps, c.verifyOnly) {
+	for _, s := range slices.Concat(c.lockSnaps(), c.verifyOnly) {
 		data, err := os.ReadFile(filepath.Clean(s.path))
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
@@ -175,21 +197,24 @@ func (c commit) verify() error {
 	return nil
 }
 
-// commitEntry is one file to be written by the commit window helper.
-// label appears in staging error messages; wrapRenameErr decorates a rename
-// failure (a func, not a format string — paths may contain % signs).
+// commitEntry is one file to be written by the commit window helper. snap is
+// the pre-image the rendered data was derived from: its path is the write
+// target and the lock/verify key, so carrying it here makes every written
+// path locked+verified by construction (ADR-0002 fold). label appears in
+// staging error messages; wrapRenameErr decorates a rename failure (a func,
+// not a format string — paths may contain % signs).
 type commitEntry struct {
 	wrapRenameErr func(error) error
 	label         string
-	path          string
+	snap          fileSnapshot
 	data          []byte
 }
 
-// runCommitWindow is the shared lock→verify→rename atom for both writePair
-// and writeSingle. It stages temps (one per entry, in order), acquires all
-// locks, verifies all pre-images, then — under the lock — stats each rename
-// target to pick the committed mode (existing file keeps its current mode;
-// new file gets 0644), chmods the temp, and renames. Any failure at any
+// run is the shared lock→verify→rename atom for every commit shape. It stages
+// temps (one per entry, in order), acquires all locks, verifies all pre-images
+// (entries' snapshots plus verifyOnly), then — under the lock — stats each
+// rename target to pick the committed mode (existing file keeps its current
+// mode; new file gets 0644), chmods the temp, and renames. Any failure at any
 // stage cleans up remaining temps and any directory subtrees that were
 // created by writeTempFile for this call. Every post-lock failure path
 // releases the locks BEFORE cleaning up: the sidecar lives in the target's
@@ -199,11 +224,12 @@ type commitEntry struct {
 // names the already-committed entries — the files now hold the data and a
 // re-run will collide on them, so the user needs the breadcrumb to recover.
 //
-// The ordered-entry shape is the anticipated interface for batch/op mode
-// (ADR-0001 Option E), which generalises the commit atom from 2 files to
-// N+1. writePair and writeSingle are thin wrappers that exist to preserve
-// the pinned error strings; the window logic lives here exactly once.
-func (c commit) runCommitWindow(entries []commitEntry) error {
+// The ordered-entry shape generalises the commit atom from 2 files to N+1,
+// the interface batch/plan mode builds on (ADR-0002). newMoveCommit and
+// newCopyCommit are the constructors that pin the entry order and error
+// strings; the window logic lives here exactly once.
+func (c commit) run() error {
+	entries := c.entries
 	type staged struct {
 		tmp        string
 		createdDir string
@@ -215,7 +241,7 @@ func (c commit) runCommitWindow(entries []commitEntry) error {
 	cleanupOne := func(s staged) {
 		_ = os.Remove(filepath.Clean(s.tmp))
 		if s.createdDir != "" {
-			removeCreatedDirTree(filepath.Dir(s.entry.path), filepath.Dir(s.createdDir))
+			removeCreatedDirTree(filepath.Dir(s.entry.snap.path), filepath.Dir(s.createdDir))
 		}
 	}
 	cleanupAll := func() {
@@ -225,12 +251,12 @@ func (c commit) runCommitWindow(entries []commitEntry) error {
 	}
 
 	for _, e := range entries {
-		tmp, createdDir, err := writeTempFile(e.path, e.data)
+		tmp, createdDir, err := writeTempFile(e.snap.path, e.data)
 		if err != nil {
 			// The failed entry never reaches stagedList, but writeTempFile may
 			// already have created its directory tree — roll that back too.
 			if createdDir != "" {
-				removeCreatedDirTree(filepath.Dir(e.path), filepath.Dir(createdDir))
+				removeCreatedDirTree(filepath.Dir(e.snap.path), filepath.Dir(createdDir))
 			}
 			cleanupAll()
 			return wrapStageErr(e.label, err)
@@ -256,13 +282,19 @@ func (c commit) runCommitWindow(entries []commitEntry) error {
 	// Success path: release after all renames complete.
 	defer release()
 
+	// Test seam: inject a deterministic post-verify failure (e.g. make a target
+	// directory read-only) under the locks, before any rename. nil in production.
+	if c.beforeRename != nil {
+		c.beforeRename()
+	}
+
 	// Under the lock: stat each rename target to pick the correct mode, chmod
 	// the temp to that mode, then rename. Mode is sampled here — not in
 	// writeTempFile — so a chmod between staging and locking is not silently
 	// reverted by the rename.
 	for i, s := range stagedList {
 		mode := fs.FileMode(0o644)
-		if info, statErr := os.Stat(filepath.Clean(s.entry.path)); statErr == nil {
+		if info, statErr := os.Stat(filepath.Clean(s.entry.snap.path)); statErr == nil {
 			mode = info.Mode().Perm()
 		}
 		if err := os.Chmod(filepath.Clean(s.tmp), mode); err != nil {
@@ -282,7 +314,7 @@ func (c commit) runCommitWindow(entries []commitEntry) error {
 						fmt.Sprintf(
 							"%s already committed at %s",
 							prev.entry.label,
-							prev.entry.path,
+							prev.entry.snap.path,
 						),
 					)
 				}
@@ -295,7 +327,7 @@ func (c commit) runCommitWindow(entries []commitEntry) error {
 			}
 			return fmt.Errorf("chmod %s temp: %w", s.entry.label, err)
 		}
-		if err := os.Rename(s.tmp, s.entry.path); err != nil {
+		if err := os.Rename(s.tmp, s.entry.snap.path); err != nil {
 			// Release before cleanup, as above. wrapRenameErr carries the
 			// committed-sink breadcrumb on the pair's src entry (pinned string).
 			release()
@@ -341,32 +373,35 @@ func removeCreatedDirTree(deepest, stopAt string) {
 	}
 }
 
-// writePair commits both files: each goes to a temp file in the same
-// directory, fsynced; then, under the locks and only if every snapshot
-// still verifies, both are renamed into place. Sink is renamed first so
-// that if the source rename fails the user has duplicates but no data loss.
-// If any step fails, written temps are cleaned up.
-func (c commit) writePair(srcPath string, srcBytes []byte, sinkPath string, sinkBytes []byte) error {
-	// Sink first in the rename order: on src rename failure the error names
-	// the committed sink so the user can recover manually.
-	return c.runCommitWindow([]commitEntry{
-		{label: "sink", path: sinkPath, data: sinkBytes, wrapRenameErr: func(err error) error {
+// newMoveCommit builds the move-mode commit: both source and sink are locked,
+// verified, and written. Each file goes to a temp in its own directory,
+// fsynced; then, under the locks and only if every snapshot still verifies,
+// both are renamed into place. Sink is renamed first so that if the source
+// rename fails the user has duplicates but no data loss; the src entry's
+// rename error names the committed sink for manual recovery.
+func newMoveCommit(srcSnap fileSnapshot, srcBytes []byte, sinkSnap fileSnapshot, sinkBytes []byte) commit {
+	sinkPath := sinkSnap.path
+	return commit{entries: []commitEntry{
+		{label: "sink", snap: sinkSnap, data: sinkBytes, wrapRenameErr: func(err error) error {
 			return fmt.Errorf("rename sink: %w", err)
 		}},
-		{label: "src", path: srcPath, data: srcBytes, wrapRenameErr: func(err error) error {
+		{label: "src", snap: srcSnap, data: srcBytes, wrapRenameErr: func(err error) error {
 			return fmt.Errorf("rename src (sink already committed at %s): %w", sinkPath, err)
 		}},
-	})
+	}}
 }
 
-// writeSingle commits one file via temp+rename under the same lock–verify
-// atom. verifyOnly snapshots (the source pre-image in copy mode) are
-// verified lock-free: the lock guards the write window only; copy never
-// writes the source, so no source sidecar is created or opened.
-func (c commit) writeSingle(path string, data []byte) error {
-	return c.runCommitWindow([]commitEntry{
-		{label: "sink", path: path, data: data, wrapRenameErr: func(err error) error { return err }},
-	})
+// newCopyCommit builds the copy-mode commit: only the sink is locked and
+// written. The source pre-image goes to verifyOnly and is verified lock-free
+// — the lock guards the write window only, and copy never writes the source,
+// so no source sidecar is created or opened.
+func newCopyCommit(srcSnap, sinkSnap fileSnapshot, sinkBytes []byte) commit {
+	return commit{
+		entries: []commitEntry{
+			{label: "sink", snap: sinkSnap, data: sinkBytes, wrapRenameErr: func(err error) error { return err }},
+		},
+		verifyOnly: []fileSnapshot{srcSnap},
+	}
 }
 
 // writeTempFile stages a temp file for finalPath in the same directory,

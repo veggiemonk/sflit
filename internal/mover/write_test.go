@@ -17,7 +17,7 @@ func TestWritePair_BothSucceed(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
 	k := filepath.Join(dir, "b.go")
-	if err := (commit{}).writePair(s, []byte("A"), k, []byte("B")); err != nil {
+	if err := newMoveCommit(fileSnapshot{path: s}, []byte("A"), fileSnapshot{path: k}, []byte("B")).run(); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Clean(s))
@@ -35,7 +35,7 @@ func TestWritePair_NewSink(t *testing.T) {
 	s := filepath.Join(dir, "a.go")
 	_ = os.WriteFile(s, []byte("old"), 0o600)
 	k := filepath.Join(dir, "new.go") // does not exist
-	if err := (commit{}).writePair(s, []byte("A"), k, []byte("B")); err != nil {
+	if err := newMoveCommit(newFileSnapshot(s, []byte("old")), []byte("A"), fileSnapshot{path: k}, []byte("B")).run(); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Clean(k))
@@ -55,8 +55,8 @@ func TestLockAllCanonicalOrdering(t *testing.T) {
 	a := filepath.Join(dir, "a.go")
 	b := filepath.Join(dir, "b.go")
 	aAlias := filepath.FromSlash(dir + "/z/../a.go")
-	c1 := commit{snaps: []fileSnapshot{{path: a}, {path: b}}}
-	c2 := commit{snaps: []fileSnapshot{{path: b}, {path: aAlias}}}
+	c1 := lockCommit(fileSnapshot{path: a}, fileSnapshot{path: b})
+	c2 := lockCommit(fileSnapshot{path: b}, fileSnapshot{path: aAlias})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -124,7 +124,7 @@ func TestCanonicalLockOrderCwdIndependent(t *testing.T) {
 // one sidecar lock instead of blocking forever on a second fd.
 func TestLockAllDuplicatePaths(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.go")
-	c := commit{snaps: []fileSnapshot{{path: p}, {path: p}}}
+	c := lockCommit(fileSnapshot{path: p}, fileSnapshot{path: p})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -152,6 +152,17 @@ func snapshotted(t *testing.T, path, content string) fileSnapshot {
 	return newFileSnapshot(path, []byte(content))
 }
 
+// lockCommit builds a commit whose entries lock and verify the given snapshots
+// without writing any data — for exercising lockAll/verify in isolation, where
+// the production write path is not under test.
+func lockCommit(snaps ...fileSnapshot) commit {
+	entries := make([]commitEntry, len(snaps))
+	for i, s := range snaps {
+		entries[i] = commitEntry{snap: s}
+	}
+	return commit{entries: entries}
+}
+
 func TestCommitConflict_SourceChanged(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
@@ -161,8 +172,7 @@ func TestCommitConflict_SourceChanged(t *testing.T) {
 	if err := os.WriteFile(s, []byte("mutated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := commit{snaps: []fileSnapshot{snap, {path: k}}}
-	err := c.writePair(s, []byte("rendered"), k, []byte("moved"))
+	err := newMoveCommit(snap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved")).run()
 	if !errors.Is(err, errConflict) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
@@ -184,8 +194,7 @@ func TestCommitConflict_SinkAppeared(t *testing.T) {
 	if err := os.WriteFile(k, []byte("surprise"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := commit{snaps: []fileSnapshot{snap, {path: k}}}
-	err := c.writePair(s, []byte("rendered"), k, []byte("moved"))
+	err := newMoveCommit(snap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved")).run()
 	if !errors.Is(err, errConflict) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
@@ -203,8 +212,7 @@ func TestCommitConflict_SourceDeleted(t *testing.T) {
 	if err := os.Remove(s); err != nil {
 		t.Fatal(err)
 	}
-	c := commit{snaps: []fileSnapshot{snap, {path: k}}}
-	if err := c.writePair(s, []byte("rendered"), k, []byte("moved")); !errors.Is(err, errConflict) {
+	if err := newMoveCommit(snap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved")).run(); !errors.Is(err, errConflict) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
 }
@@ -214,8 +222,7 @@ func TestCommitClean_WritesBoth(t *testing.T) {
 	s := filepath.Join(dir, "a.go")
 	k := filepath.Join(dir, "b.go")
 	snap := snapshotted(t, s, "original")
-	c := commit{snaps: []fileSnapshot{snap, {path: k}}}
-	if err := c.writePair(s, []byte("rendered"), k, []byte("moved")); err != nil {
+	if err := newMoveCommit(snap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved")).run(); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Clean(s))
@@ -240,8 +247,7 @@ func TestCommitSingle_VerifiesSourceSnapshot(t *testing.T) {
 	if err := os.WriteFile(s, []byte("mutated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := commit{snaps: []fileSnapshot{{path: k}}, verifyOnly: []fileSnapshot{snap}}
-	if err := c.writeSingle(k, []byte("copied")); !errors.Is(err, errConflict) {
+	if err := newCopyCommit(snap, fileSnapshot{path: k}, []byte("copied")).run(); !errors.Is(err, errConflict) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
 	if _, err := os.Stat(k); !os.IsNotExist(err) {
@@ -266,19 +272,24 @@ func noTempLitter(t *testing.T, dir string) {
 // TestWritePair_SinkRenameFails pins half of ADR-0001's atomicity story:
 // the sink is renamed first, so when that rename fails the source has not
 // been touched — no declarations were removed without landing anywhere.
-// The sink path being an existing directory makes the rename fail.
+// The beforeRename seam drops a directory at the sink target under the locks
+// (after verify), so the sink rename fails deterministically (rename onto a
+// directory is EISDIR) with the pre-images genuinely verified — the path
+// verify now guards for every written entry.
 func TestWritePair_SinkRenameFails(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
-	if err := os.WriteFile(s, []byte("original"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	k := filepath.Join(dir, "sinkdir")
-	if err := os.Mkdir(k, 0o750); err != nil {
-		t.Fatal(err)
-	}
+	srcSnap := snapshotted(t, s, "original")
+	k := filepath.Join(dir, "b.go") // new sink
 
-	err := (commit{}).writePair(s, []byte("rendered"), k, []byte("moved"))
+	com := newMoveCommit(srcSnap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved"))
+	com.beforeRename = func() {
+		// Put a directory where the sink would land: its rename (first in move
+		// order) then fails before the source is touched. k was absent at
+		// verify, so this is a genuine post-verify rename failure.
+		_ = os.Mkdir(k, 0o750)
+	}
+	err := com.run()
 	if err == nil {
 		t.Fatal("want sink-rename error, got nil")
 	}
@@ -295,16 +306,24 @@ func TestWritePair_SinkRenameFails(t *testing.T) {
 // TestWritePair_SrcRenameFails pins the other half: the sink committed but
 // the source rename failed, so the user has duplicates but no data loss,
 // and the error must say so and name the sink that already holds the
-// declarations. The source path being a directory makes its rename fail.
+// declarations. The beforeRename seam replaces the source file with a
+// directory under the locks, so the sink commits and only the source rename
+// fails (rename onto a directory is EISDIR).
 func TestWritePair_SrcRenameFails(t *testing.T) {
 	dir := t.TempDir()
-	s := filepath.Join(dir, "srcdir")
-	if err := os.Mkdir(s, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	k := filepath.Join(dir, "b.go")
+	s := filepath.Join(dir, "a.go")
+	srcSnap := snapshotted(t, s, "original")
+	k := filepath.Join(dir, "b.go") // sink
 
-	err := (commit{}).writePair(s, []byte("rendered"), k, []byte("moved"))
+	com := newMoveCommit(srcSnap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved"))
+	com.beforeRename = func() {
+		// Replace the source file with a directory: the sink (renamed first)
+		// commits, then the src rename fails (cannot rename a file onto a dir).
+		// verify already read s's "original" pre-image, so this is post-verify.
+		_ = os.Remove(s)
+		_ = os.Mkdir(s, 0o750)
+	}
+	err := com.run()
 	if err == nil {
 		t.Fatal("want src-rename error, got nil")
 	}
@@ -316,7 +335,6 @@ func TestWritePair_SrcRenameFails(t *testing.T) {
 		t.Errorf("sink must stay committed when src rename fails: %q (err %v)", got, readErr)
 	}
 	noTempLitter(t, dir)
-	noTempLitter(t, s) // srcdir is where the src temp was created
 }
 
 // TestCommitConflict_NoTempLitter: a conflicting commit writes nothing —
@@ -329,16 +347,14 @@ func TestCommitConflict_NoTempLitter(t *testing.T) {
 	if err := os.WriteFile(s, []byte("mutated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := commit{snaps: []fileSnapshot{snap, {path: k}}}
-	if err := c.writePair(s, []byte("rendered"), k, []byte("moved")); !errors.Is(err, errConflict) {
+	if err := newMoveCommit(snap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved")).run(); !errors.Is(err, errConflict) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
 	noTempLitter(t, dir)
 
 	// Copy mode: source in verifyOnly, only sink locked.
-	cc := commit{snaps: []fileSnapshot{{path: k}}, verifyOnly: []fileSnapshot{snap}}
-	if err := cc.writeSingle(k, []byte("copied")); !errors.Is(err, errConflict) {
-		t.Fatalf("writeSingle: want errConflict, got %v", err)
+	if err := newCopyCommit(snap, fileSnapshot{path: k}, []byte("copied")).run(); !errors.Is(err, errConflict) {
+		t.Fatalf("copy: want errConflict, got %v", err)
 	}
 	noTempLitter(t, dir)
 }
@@ -357,7 +373,11 @@ func TestStaging_MkdirAllFailureRollsBackCreatedDirs(t *testing.T) {
 	leaf := strings.Repeat("d", 300) // over every mainstream FS name limit
 	sink := filepath.Join(dir, "a", "b", leaf, "x.go")
 
-	err := (commit{}).writeSingle(sink, []byte("x"))
+	// Single-entry commit: staging (MkdirAll) fails before verify, so the entry
+	// needs only its write target; the createdDir rollback is what's under test.
+	err := commit{entries: []commitEntry{
+		{label: "sink", snap: fileSnapshot{path: sink}, data: []byte("x"), wrapRenameErr: func(e error) error { return e }},
+	}}.run()
 	if err == nil {
 		t.Skip("filesystem accepts 300-byte directory names; recipe does not apply")
 	}
@@ -413,7 +433,7 @@ func TestVerify_ReadErrorIsNotConflict(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(s, 0o600) })
 
-	err := (commit{snaps: []fileSnapshot{snap}}).verify()
+	err := lockCommit(snap).verify()
 	if err == nil {
 		t.Fatal("want read error, got nil")
 	}
@@ -445,7 +465,7 @@ func TestLockAllPartialAcquireRollback(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(rodir, 0o700) })
 	b := filepath.Join(rodir, "b.go") // sorts after a.go: acquired second
 
-	c := commit{snaps: []fileSnapshot{{path: a}, {path: b}}}
+	c := lockCommit(fileSnapshot{path: a}, fileSnapshot{path: b})
 	if _, err := c.lockAll(); err == nil {
 		t.Fatal("want lock error for read-only sidecar dir, got nil")
 	}
@@ -474,8 +494,7 @@ func TestCommitSingle_Clean(t *testing.T) {
 	s := filepath.Join(dir, "a.go")
 	k := filepath.Join(dir, "sub", "b.go")
 	snap := snapshotted(t, s, "original")
-	c := commit{snaps: []fileSnapshot{snap, {path: k}}}
-	if err := c.writeSingle(k, []byte("copied")); err != nil {
+	if err := newCopyCommit(snap, fileSnapshot{path: k}, []byte("copied")).run(); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Clean(k))
@@ -624,7 +643,7 @@ func TestLockAllCaseInsensitiveDedup(t *testing.T) {
 	p := filepath.Join(dir, "a.go")
 	pUpper := filepath.Join(dir, "A.go")
 	pUpper2 := filepath.Join(dir, "A.GO")
-	c := commit{snaps: []fileSnapshot{{path: p}, {path: pUpper}, {path: pUpper2}}}
+	c := lockCommit(fileSnapshot{path: p}, fileSnapshot{path: pUpper}, fileSnapshot{path: pUpper2})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

@@ -44,13 +44,6 @@ Entry format:
 - **Why deferred:** a correct shared fold needs Unicode normalization (`golang.org/x/text/unicode/norm`) — a new dependency, and copying NFC tables is not realistic. Scenario requires non-ASCII filenames reaching two concurrent runs in opposite spellings; consequence is a hang (kill releases flock; no data loss).
 - **Acceptance:** lock-sort key and dedup probe are normalization-aware; a regression test pins identical lock order for NFC/NFD spellings; the `canonicalLockOrder` comment is corrected.
 
-## Make written-implies-locked+verified structural in the commit atom
-
-- **Kind:** deferred improvement.
-- **Context:** the commit atom is three parallel lists synced only by call-site convention: `commit.snaps` (locked+verified), `commit.verifyOnly` (verified), and `runCommitWindow`'s entries (written). Nothing checks entries ⊆ snaps — a mismatched call site writes a file outside the ADR-0001 lock+hash atom with no signal. `runOnce` (`internal/mover/mover.go`) also branches twice on `!cfg.Move` (commit construction, then writeSingle/writePair choice). Confirmed workable in the 2026-06-12 verification review: fold `fileSnapshot` into `commitEntry` (locks/verify derived from entries; `verifyOnly` stays a separate lock-free list), collapsing the duplicated branch.
-- **Why deferred:** structural refactor of the commit seam; batch/plan mode (above) generalizes the same atom to N+1 entries and should land on the folded shape — do it as that work's first step.
-- **Acceptance:** a written path that lacks a snapshot is impossible by construction (or fails loudly); `runOnce` classifies move-vs-copy once; full suite green.
-
 ## Commit-seam and validation cleanups (2026-06-12 verification review)
 
 - **Kind:** deferred improvement.

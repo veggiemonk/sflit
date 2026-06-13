@@ -4,9 +4,15 @@ Date: 2026-06-13
 
 ## Status
 
-Proposed. Builds on ADR-0001 (Option E there, deferred to this ADR); blocked
-behind the commit-atom fold tracked in TODO.md ("Make written-implies-locked+verified
-structural in the commit atom"). Paired with ADR-0003 (`analyze`): its
+Proposed. Builds on ADR-0001 (Option E there, deferred to this ADR). The
+commit-atom fold this depended on ("Make written-implies-locked+verified
+structural in the commit atom") is **done** (2026-06-13): `commit` now holds a
+single `entries []commitEntry` list, each entry carrying its own pre-image
+snapshot, so a written path is locked+verified by construction and the atom
+generalises cleanly from 2 files to N+1 — see `internal/mover/write.go`
+(`run`, `newMoveCommit`, `newCopyCommit`). The remaining sequenced
+prerequisite is the `applyMove`/`renderOp.travelSet` unification (§Sequencing
+step 2, tracked in TODO.md). Paired with ADR-0003 (`analyze`): its
 go-api-style map emits selection keys, which this ADR's plan consumes via the
 `keys` selector — so `analyze` should land before that selector ships.
 

@@ -130,29 +130,20 @@ func runOnce(cfg Config) (Result, error) {
 	if cfg.testHookBeforeCommit != nil {
 		cfg.testHookBeforeCommit()
 	}
-	// On copy, only the sink is locked and written; the source pre-image is
-	// verified lock-free (ADR-0001 Amendment 2). On move, both are locked and
-	// written.
-	var com commit
-	if !cfg.Move {
-		com = commit{
-			snaps:      []fileSnapshot{sinkSnap},
-			verifyOnly: []fileSnapshot{srcSnap},
-		}
-	} else {
-		com = commit{snaps: []fileSnapshot{srcSnap, sinkSnap}}
-	}
-	// On copy, only write the sink.
-	if !cfg.Move {
-		if err := com.writeSingle(cfg.Sink, sinkBytes); err != nil {
-			return Result{}, fmt.Errorf("write sink %s: %w", cfg.Sink, err)
-		}
-		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
-	} else {
-		if err := com.writePair(cfg.Source, srcBytes, cfg.Sink, sinkBytes); err != nil {
+	// On move, both source and sink are locked, verified, and written. On copy,
+	// only the sink is locked and written; the source pre-image is verified
+	// lock-free (ADR-0001 Amendment 2). Each entry carries its own snapshot, so
+	// "written" implies "locked+verified" by construction (ADR-0002 fold).
+	if cfg.Move {
+		if err := newMoveCommit(srcSnap, srcBytes, sinkSnap, sinkBytes).run(); err != nil {
 			return Result{}, err
 		}
 		log.Info("wrote file", "path", cfg.Source, "bytes", len(srcBytes))
+		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
+	} else {
+		if err := newCopyCommit(srcSnap, sinkSnap, sinkBytes).run(); err != nil {
+			return Result{}, fmt.Errorf("write sink %s: %w", cfg.Sink, err)
+		}
 		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
 	}
 

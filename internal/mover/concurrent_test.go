@@ -284,8 +284,7 @@ func TestCommitPicksModeUnderLock(t *testing.T) {
 		// Signal just before entering the commit so the main goroutine knows
 		// writeTemp has run and the temp already carries the pre-chmod mode.
 		close(blocked)
-		c := commit{snaps: []fileSnapshot{snap, sinkSnap}}
-		commitErr = c.writePair(src, []byte("new-src"), sink, []byte("new-sink"))
+		commitErr = newMoveCommit(snap, []byte("new-src"), sinkSnap, []byte("new-sink")).run()
 	}()
 
 	<-blocked
@@ -473,8 +472,7 @@ func TestOrphanSinkDirCleanedOnChmodFailure(t *testing.T) {
 	var commitErr error
 	go func() {
 		defer close(done)
-		c := commit{snaps: []fileSnapshot{snap, {path: sink}}}
-		commitErr = c.writePair(src, []byte("new-src"), sink, []byte("new-sink"))
+		commitErr = newMoveCommit(snap, []byte("new-src"), fileSnapshot{path: sink}, []byte("new-sink")).run()
 	}()
 
 	// writePair stages temps before locking; the held src sidecar keeps it
@@ -520,8 +518,7 @@ func TestWritePair_ChmodFailureNamesCommittedSink(t *testing.T) {
 	var commitErr error
 	go func() {
 		defer close(done)
-		c := commit{snaps: []fileSnapshot{snap, {path: sink}}}
-		commitErr = c.writePair(src, []byte("new-src"), sink, []byte("new-sink"))
+		commitErr = newMoveCommit(snap, []byte("new-src"), fileSnapshot{path: sink}, []byte("new-sink")).run()
 	}()
 
 	srcTmp := waitForGlob(t, filepath.Join(dir, "a.go.tmp*"))
