@@ -221,13 +221,15 @@ func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int 
 	}
 	// -analyze is the read-only structural map (ADR-0003): no locks, no
 	// commit, output is text to stdout (data flowing to the LLM). It takes
-	// exactly one target and shares the 0/1/2 exit-code contract.
-	if args[0] == "-analyze" || args[0] == "--analyze" {
-		if len(args) != 2 {
+	// exactly one target and shares the 0/1/2 exit-code contract. Both the
+	// space form (-analyze x.go) and Go's equals form (-analyze=x.go) are
+	// accepted, in -analyze and --analyze spellings.
+	if target, rest, ok := analyzeArg(args); ok {
+		if target == "" || len(rest) != 0 {
 			_, _ = fmt.Fprintln(stderr, "sflit: usage: sflit -analyze <file.go>")
 			return 2
 		}
-		out, err := analyzeTarget(args[1])
+		out, err := analyzeTarget(target)
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "sflit:", err)
 			var usageErr UsageError

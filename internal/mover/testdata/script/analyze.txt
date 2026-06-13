@@ -24,6 +24,17 @@ cmp app.go app.go.orig
 exec sflit --analyze app.go
 stdout '# analyze app.go'
 
+# Go's equals form (-analyze=file) is accepted (it must not fall through to
+# the move-mode flag parser as an undefined flag).
+exec sflit -analyze=app.go
+stdout '# analyze app.go'
+exec sflit --analyze=app.go
+stdout '# analyze app.go'
+
+# Extra positional after the target is a usage error (exit 2).
+! exec sflit -analyze app.go extra.go
+stderr 'usage: sflit -analyze <file.go>'
+
 # Missing target is a usage error (exit 2).
 ! exec sflit -analyze
 stderr 'usage: sflit -analyze <file.go>'

@@ -9,11 +9,19 @@
 //
 // The output is a published contract beside --tool-schema: keys round-trip
 // to sflit's selector vocabulary (signature → key via "strip receiver *, drop
-// params"), so an LLM turns the map directly into a plan. refs/uses are
-// resolved syntactically against the file's object set, so they carry the
-// same documented false-edge class as validateNoStrandedRefs (a shadowing
-// local or an unresolved selector can mis-edge); they inform clustering, not
-// correctness. Package (directory) mode is not yet implemented — see TODO.md.
+// params"), so an LLM turns the map directly into a plan.
+//
+// refs/uses are resolved syntactically against the file's object set, so they
+// carry the same documented edge caveats as validateNoStrandedRefs, in two
+// directions: a shadowing local can produce a *false* edge, and — because
+// without a type checker only bare-name references and receiver-self method
+// calls (a.method) resolve — a method reached through a non-receiver value
+// (b.Next() where b is a field/param/local) produces *no* edge at all. The
+// missing-edge direction means cross-type method coupling, and any Cycles
+// that run through it, are under-reported: "## Cycles" lists the cycles
+// analyze can see, not a proof that no others exist. refs/cycles inform
+// clustering, not correctness. Package (directory) mode is not yet
+// implemented — see TODO.md.
 package mover
 
 import (
@@ -27,6 +35,32 @@ import (
 	"strconv"
 	"strings"
 )
+
+// analyzeArg recognises the -analyze invocation in args[0] and extracts its
+// target. It accepts the space form (target in args[1]) and Go's equals form
+// (-analyze=target), in both -analyze and --analyze spellings. ok reports
+// whether args[0] is an analyze flag at all; the caller validates that target
+// is non-empty and rest is empty. Done here, before flag parsing, because the
+// equals form would otherwise reach the move-mode flag set as an undefined
+// flag and dump the wrong help.
+func analyzeArg(args []string) (target string, rest []string, ok bool) {
+	if len(args) == 0 {
+		return "", nil, false
+	}
+	if t, found := strings.CutPrefix(args[0], "-analyze="); found {
+		return t, args[1:], true
+	}
+	if t, found := strings.CutPrefix(args[0], "--analyze="); found {
+		return t, args[1:], true
+	}
+	if args[0] == "-analyze" || args[0] == "--analyze" {
+		if len(args) >= 2 {
+			return args[1], args[2:], true
+		}
+		return "", nil, true
+	}
+	return "", nil, false
+}
 
 // analyzeTarget dispatches an -analyze target to single-file mode. A
 // directory (package mode) is a documented-but-unimplemented shape and is
@@ -267,7 +301,16 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 					// refs/uses are spec-level (values may be shared); each
 					// declared name gets its own line so the line set matches
 					// the declKeys vocabulary, with self filtered per name.
-					specRefs := refsOf(ss, refCtx{facts, "", "", "", fieldNameKeys(ss)})
+					// The spec's own defining-name idents resolve (via Obj) to
+					// this spec in topLevel, so they must be skipped — else a
+					// sibling name (`var a, b`) reads as a phantom ref and
+					// fabricates an a↔b cycle. A genuine sibling use (`var b =
+					// a`) lives in Values, not Names, and is still resolved.
+					skip := fieldNameKeys(ss)
+					for _, n := range ss.Names {
+						skip[n] = true
+					}
+					specRefs := refsOf(ss, refCtx{facts, "", "", "", skip})
 					specUses := usesOf(ss, facts.importLocals)
 					start := fset.Position(ss.Pos()).Line
 					end := fset.Position(ss.End()).Line
@@ -425,9 +468,12 @@ func cyclesSection(lines []declLine) string {
 func funcSignature(fset *token.FileSet, fn *ast.FuncDecl) string {
 	var b strings.Builder
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
-		b.WriteString("method (" + receiverBaseName(fn.Recv.List[0].Type) + ") " + fn.Name.Name)
+		// The receiver carries any type parameters (Go forbids method-level
+		// type params), so render the receiver type itself — e.g. Repo[T] —
+		// rather than the bare base, otherwise T is undeclared in the params.
+		b.WriteString("method (" + receiverString(fset, fn.Recv.List[0].Type) + ") " + fn.Name.Name)
 	} else {
-		b.WriteString("func " + fn.Name.Name)
+		b.WriteString("func " + fn.Name.Name + typeParamsString(fset, fn.Type.TypeParams))
 	}
 	b.WriteString("(" + strings.Join(fieldTypes(fset, fn.Type.Params), ", ") + ")")
 	results := fieldTypes(fset, fn.Type.Results)
@@ -462,17 +508,57 @@ func fieldTypes(fset *token.FileSet, fl *ast.FieldList) []string {
 }
 
 func typeSignature(fset *token.FileSet, ts *ast.TypeSpec) string {
-	name := ts.Name.Name
+	head := "type " + ts.Name.Name + typeParamsString(fset, ts.TypeParams)
 	if ts.Assign != 0 {
-		return "type " + name + " = " + oneLine(exprString(fset, ts.Type))
+		return head + " = " + oneLine(exprString(fset, ts.Type))
 	}
 	switch ts.Type.(type) {
 	case *ast.StructType:
-		return "type " + name + " struct"
+		return head + " struct"
 	case *ast.InterfaceType:
-		return "type " + name + " interface"
+		return head + " interface"
 	}
-	return "type " + name + " " + oneLine(exprString(fset, ts.Type))
+	return head + " " + oneLine(exprString(fset, ts.Type))
+}
+
+// typeParamsString renders a type-parameter list as written in source —
+// "[T, U any]" — or "" when there are none. go/printer would re-emit the
+// brackets and constraints; building it here keeps the one-line form.
+func typeParamsString(fset *token.FileSet, tp *ast.FieldList) string {
+	if tp == nil || len(tp.List) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(tp.List))
+	for _, f := range tp.List {
+		names := make([]string, len(f.Names))
+		for i, n := range f.Names {
+			names[i] = n.Name
+		}
+		parts = append(parts, strings.Join(names, ", ")+" "+oneLine(exprString(fset, f.Type)))
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// receiverString renders a method receiver type for display: the base type
+// with its type arguments preserved (Repo[T]) but the pointer star and
+// receiver variable dropped, matching the receiver-base key vocabulary while
+// keeping any type parameters in scope for the signature.
+func receiverString(fset *token.FileSet, expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		return receiverString(fset, t.X)
+	case *ast.ParenExpr:
+		return receiverString(fset, t.X)
+	case *ast.IndexExpr: // Repo[T]
+		return receiverString(fset, t.X) + "[" + oneLine(exprString(fset, t.Index)) + "]"
+	case *ast.IndexListExpr: // Repo[T, U]
+		args := make([]string, len(t.Indices))
+		for i, ix := range t.Indices {
+			args[i] = oneLine(exprString(fset, ix))
+		}
+		return receiverString(fset, t.X) + "[" + strings.Join(args, ", ") + "]"
+	}
+	return receiverBaseName(expr)
 }
 
 func valueSignature(fset *token.FileSet, tok token.Token, name string, typ ast.Expr) string {

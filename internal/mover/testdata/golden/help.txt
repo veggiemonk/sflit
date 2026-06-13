@@ -108,9 +108,11 @@ Analyze (read-only structural map for split planning):
       and a Cycles list of mutually-recursive declarations. Every signature
       round-trips to a selector key (strip receiver *, drop params), so the
       map's lines name the declarations directly. refs/uses are resolved
-      syntactically and share the file-local false-edge caveat of the
-      stranded-refs check (a shadowing local can mis-edge). Currently a
-      single .go file only; directory/package mode is planned.
+      syntactically (no type checker): a shadowing local can mis-edge, and
+      only bare names and receiver-self method calls resolve, so cross-type
+      method cycles may be under-reported. They inform clustering, not
+      correctness. Currently a single .go file only; directory/package mode
+      is planned.
 
 Other:
   -v, -version, --version  Print version information

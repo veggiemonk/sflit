@@ -176,6 +176,66 @@ func TestAnalyze_NoSpuriousSectionsWhenClean(t *testing.T) {
 	}
 }
 
+// analyzeSrc writes src to a temp .go file and returns its rendered map.
+func analyzeSrc(t *testing.T, name, src string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := analyzeFile(path)
+	if err != nil {
+		t.Fatalf("analyzeFile: %v", err)
+	}
+	return out
+}
+
+// TestAnalyze_MultiNameValueSpecNoPhantomRefs pins that the declared names of
+// a multi-name var/const spec are NOT treated as references to one another
+// (which previously fabricated a bogus cycle between siblings).
+func TestAnalyze_MultiNameValueSpecNoPhantomRefs(t *testing.T) {
+	out := analyzeSrc(t, "m.go", "package demo\n\nvar a, b int\n\nfunc f() {}\n")
+	for _, bad := range []string{"refs:a", "refs:b", "↔", "## Cycles"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("multi-name spec leaked %q into:\n%s", bad, out)
+		}
+	}
+	// A genuine sibling reference (b initialised from a) IS a real edge.
+	out2 := analyzeSrc(t, "m.go", "package demo\n\nvar a, b = 1, a\n")
+	if !strings.Contains(out2, "var b int") && !strings.Contains(out2, "var b  @3,3  refs:a") {
+		// b's value is `a`, so b → a is a real ref; a → b must not appear.
+		if !strings.Contains(out2, "refs:a") {
+			t.Errorf("expected b→a ref, got:\n%s", out2)
+		}
+	}
+	for _, line := range strings.Split(out2, "\n") {
+		if strings.HasPrefix(line, "m.go, var a ") && strings.Contains(line, "refs:b") {
+			t.Errorf("a must not reference sibling b: %s", line)
+		}
+	}
+}
+
+// TestAnalyze_GenericsRenderTypeParams pins that generic type parameters are
+// preserved in signatures: dropping them leaves undeclared identifiers in the
+// published map and collapses Repo[T] with a non-generic Repo.
+func TestAnalyze_GenericsRenderTypeParams(t *testing.T) {
+	src := "package demo\n\n" +
+		"func Map[T, U any](xs []T, fn func(T) U) []U { return nil }\n\n" +
+		"type Repo[T any] struct{ items []T }\n\n" +
+		"func (r Repo[T]) Add(x T) {}\n"
+	out := analyzeSrc(t, "g.go", src)
+	for _, want := range []string{
+		"func Map[T, U any]([]T, func(T) U) []U",
+		"type Repo[T any] struct",
+		"method (Repo[T]) Add(T)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("generics: missing %q in:\n%s", want, out)
+		}
+	}
+}
+
 func TestGoldenAnalyze(t *testing.T) {
 	out := analyzeFixtureFile(t)
 	checkGolden(t, "analyze.md", []byte(out))
@@ -199,6 +259,16 @@ func TestRunCLI_Analyze(t *testing.T) {
 		}
 		if !strings.HasPrefix(stdout.String(), "# analyze app.go") {
 			t.Errorf("stdout = %q", stdout.String())
+		}
+	})
+
+	t.Run("equals form", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := RunCLI([]string{"-analyze=" + path}, nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
+		}
+		if !strings.HasPrefix(stdout.String(), "# analyze app.go") {
+			t.Errorf("-analyze=<file> stdout = %q", stdout.String())
 		}
 	})
 

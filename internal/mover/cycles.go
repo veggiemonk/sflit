@@ -10,9 +10,14 @@ import "sort"
 // the directed graph whose vertices are nodes (in source order) and whose
 // edges are edges[v] (the names v references). Edges to names not in nodes
 // are ignored. Members within a component and components themselves are
-// ordered by earliest source position, so output is deterministic. Tarjan's
-// algorithm; recursion depth is bounded by the declaration count, comfortably
-// within stack limits at source-file scale.
+// ordered by earliest source position, so output is deterministic. Recursion
+// depth is bounded by the declaration count, comfortably within stack limits
+// at source-file scale.
+//
+// Implements Tarjan's strongly-connected-components algorithm (R. Tarjan,
+// "Depth-first search and linear graph algorithms", SIAM J. Comput. 1(2),
+// 1972), written from the standard index/lowlink/stack formulation — no
+// implementation was copied.
 func stronglyConnected(nodes []string, edges map[string][]string) [][]string {
 	order := make(map[string]int, len(nodes))
 	known := make(map[string]bool, len(nodes))
