@@ -105,6 +105,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Import-collision validation now covers unaliased imports, closing four
+  holes that wrote broken or miscompiled sinks. The alias-only check missed:
+  a sink `import "fmt"` colliding with a source `import fmt "other/path"`
+  (redeclaration); a source `import "fmt"` whose use silently rebinds to a
+  sink alias `fmt "other/path"` (wrong package); a moved `func fmt` shadowing
+  a sink's unaliased `import "fmt"` (goimports prunes it, exit 0 with a broken
+  sink); and the mirror, a sink decl shadowing the moved code's unaliased
+  import. The local name of an unaliased import is guessed from its path
+  (goimports' heuristic), so the check can over-reject when a package's name
+  differs from its path base — escape hatch: add an explicit alias. One
+  `importBindings` predicate now drives validation, import carrying
+  (`carryNamedImports`), and `analyze`'s import-local set.
 - Lock ordering and the not-yet-existing path-identity guards are now
   Unicode-normalization aware (`golang.org/x/text/unicode/norm`). On
   normalization-insensitive volumes (macOS APFS) the NFC and NFD spellings of

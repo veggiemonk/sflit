@@ -30,9 +30,7 @@ import (
 	"go/printer"
 	"go/token"
 	"os"
-	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -152,19 +150,8 @@ func collectFacts(file *ast.File) fileFacts {
 		methodSet:    make(map[string]map[string]bool),
 		importLocals: make(map[string]bool),
 	}
-	for _, imp := range file.Imports {
-		if imp.Name != nil && (imp.Name.Name == "_" || imp.Name.Name == ".") {
-			continue
-		}
-		local := ""
-		if imp.Name != nil {
-			local = imp.Name.Name
-		} else if p, err := strconv.Unquote(imp.Path.Value); err == nil {
-			local = path.Base(p)
-		}
-		if local != "" {
-			f.importLocals[local] = true
-		}
+	for _, b := range importBindings(file) {
+		f.importLocals[b.name] = true
 	}
 	for _, d := range file.Decls {
 		switch x := d.(type) {

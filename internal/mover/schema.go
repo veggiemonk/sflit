@@ -74,7 +74,7 @@ func toolSchemaJSON() []byte {
 			"declarations carrying //go:embed or //go:linkname moving or copying into a different directory (embed patterns are directory-relative; linkname binds a symbol of the source package); same-directory moves carry the required blank import into the sink",
 			"copying (move=false) into a sink in the source's own directory, because the source keeps the declarations and the package would gain duplicates; use move=true or a sink in a different directory",
 			"splits into a different directory (a different package) when a moved declaration references a top-level name staying behind in the source file, or a remaining declaration references a name that moves away — either file would stop compiling; move them together or refactor first (file-local check: sibling files of the source are not seen)",
-			"splits into a sink that imports a different path under an alias the source also uses; rename one of the imports first",
+			"splits where an import binds a name that collides on the other side: source and sink importing different paths under the same local name, an import whose name a package-level declaration shadows, or a moved declaration whose name shadows a sink import. An unaliased import's local name is guessed from its path (goimports' heuristic: base element minus a trailing version and a 'go-' prefix), so the check can over-reject when a package's name differs from its path base (e.g. two paths whose base is 'template'); add an explicit alias to one of the imports to disambiguate",
 		},
 		"selection_rules": []map[string]string{
 			{

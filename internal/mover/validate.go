@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -433,50 +432,35 @@ func sameDir(a, b string) (bool, error) {
 // check is file-wide rather than per moved declaration — conservative, but
 // it fails before anything is written.
 //
-// It also checks two new directions:
-//   - Direction A (source alias vs sink decl): if a source named-import alias
-//     equals a package-level declared name in the sink, the carried import
-//     would be pruned by goimports as shadowed, breaking the sink.
-//   - Direction B (moved decl vs sink alias): if a moved declaration's name
-//     equals a sink named-import alias, the declaration would shadow the
-//     alias in the combined sink.
+// It also checks two adjacent directions, each over the full local binding of
+// every import — alias if written, else the parse-level guess
+// (implicitImportName) — so unaliased imports are covered too:
+//   - Direction A (source import binding vs sink decl): if a source import's
+//     local name equals a package-level declared name in the sink, the moved
+//     code's qualified use resolves to that declaration (or the carried import
+//     is pruned as shadowed), breaking the sink.
+//   - Direction B (moved decl vs sink import binding): if a moved declaration's
+//     name equals a sink import's local name, the declaration shadows the
+//     import in the combined sink and goimports prunes it.
+//
+// Because unaliased local names are guessed from the path, the check can
+// over-reject when a package's name differs from its import-path base (e.g.
+// two distinct paths whose base is "template"); this conservative false
+// rejection is accepted like the dot-import rule, and the escape hatch is to
+// add an explicit alias — which routes back through the same comparison.
 func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	if origSink == nil {
 		return nil
 	}
-	sinkPaths := make(map[string]string, len(origSink.Imports))
-	for _, imp := range origSink.Imports {
-		name, path, err := namedImport(imp)
-		if err != nil {
-			return err
-		}
-		if name != "" {
-			sinkPaths[name] = path
-		}
-	}
-	for _, imp := range origSrc.Imports {
-		name, path, err := namedImport(imp)
-		if err != nil {
-			return err
-		}
-		if name == "" {
-			continue
-		}
-		if sinkPath, ok := sinkPaths[name]; ok && sinkPath != path {
-			return fmt.Errorf(
-				"cannot write to %s: source %s imports %q as %s but the sink imports %q under the same alias; rename one of the imports first",
-				op.SinkPath,
-				op.SrcPath,
-				path,
-				name,
-				sinkPath,
-			)
-		}
+	sinkBindings := importBindings(origSink)
+	sinkByName := make(map[string]importBinding, len(sinkBindings))
+	for _, b := range sinkBindings {
+		sinkByName[b.name] = b
 	}
 
-	// Direction A: source named-import alias vs sink package-level declaration.
-	// Collect sink package-level declared names (funcs without receivers,
-	// types, vars, consts — methods do NOT bind package-level names).
+	// Sink package-level declared names for Direction A (funcs without
+	// receivers, types, vars, consts — methods do NOT bind package-level
+	// names).
 	sinkDeclNames := make(map[string]bool)
 	for _, d := range origSink.Decls {
 		switch x := d.(type) {
@@ -502,60 +486,58 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 			}
 		}
 	}
-	for _, imp := range origSrc.Imports {
-		name, path, err := namedImport(imp)
-		if err != nil {
-			return err
-		}
-		if name == "" {
-			continue
-		}
-		if sinkDeclNames[name] {
+
+	for _, sb := range importBindings(origSrc) {
+		// Same local name bound to different paths on each side: the carried
+		// import would redeclare the sink's binding (alias side) or the moved
+		// code's qualified use would silently resolve to the wrong package
+		// (unaliased side). Either way the written sink is broken.
+		if other, ok := sinkByName[sb.name]; ok && other.path != sb.path {
 			return fmt.Errorf(
-				"cannot write to %s: source %s imports %q as %s but the sink declares %s at package level; rename the import alias or the sink declaration first",
+				"cannot write to %s: source %s %s but the sink %s; both bind %s, so the moved code would not compile or would resolve to the wrong package — add an explicit alias to one of the imports",
 				op.SinkPath,
 				op.SrcPath,
-				path,
-				name,
-				name,
+				describeImport(sb),
+				describeImport(other),
+				sb.name,
+			)
+		}
+		// Direction A: the source import's local name is declared at package
+		// level in the sink, shadowing it for the moved code.
+		if sinkDeclNames[sb.name] {
+			return fmt.Errorf(
+				"cannot write to %s: source %s %s but the sink declares %s at package level; the moved code's %s would resolve to that declaration — add an explicit alias to the import or rename the sink declaration",
+				op.SinkPath,
+				op.SrcPath,
+				describeImport(sb),
+				sb.name,
+				sb.name,
 			)
 		}
 	}
 
-	// Direction B: moved declaration name vs sink named-import alias.
-	// Collect names of declarations appended to the sink (the tail beyond OrigSinkDeclCount).
+	// Direction B: a moved declaration name equals a sink import's local name;
+	// the declaration shadows the import and goimports prunes it. Collect the
+	// declarations appended to the sink (the tail beyond OrigSinkDeclCount).
 	for i := op.OrigSinkDeclCount; i < len(op.SinkFile.Decls); i++ {
 		for _, k := range collisionKeys(op.SinkFile.Decls[i]) {
 			if strings.Contains(k, ".") {
 				// Methods are keyed as "Recv.Method" — not a package-level name.
 				continue
 			}
-			if path, ok := sinkPaths[k]; ok {
+			if b, ok := sinkByName[k]; ok {
 				return fmt.Errorf(
-					"cannot write to %s: moved declaration %s would shadow the sink's import alias %s (path %q); rename the declaration or the import alias first",
+					"cannot write to %s: moved declaration %s would shadow the sink's import of %q (bound as %s); rename the declaration or add an explicit alias to the import",
 					op.SinkPath,
 					k,
-					k,
-					path,
+					b.path,
+					b.name,
 				)
 			}
 		}
 	}
 
 	return nil
-}
-
-// namedImport returns the alias and unquoted path of imp; name is "" for
-// unaliased, blank, and dot imports.
-func namedImport(imp *ast.ImportSpec) (name, path string, err error) {
-	if imp.Name == nil || imp.Name.Name == "_" || imp.Name.Name == "." {
-		return "", "", nil
-	}
-	path, err = strconv.Unquote(imp.Path.Value)
-	if err != nil {
-		return "", "", fmt.Errorf("import path %s: %w", imp.Path.Value, err)
-	}
-	return imp.Name.Name, path, nil
 }
 
 // validateNoStrandedRefs rejects cross-directory splits that would tear

@@ -125,7 +125,7 @@ func TestValidate_ImportAliasCollision(t *testing.T) {
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
 	err := validateRenderOp(op, sink, src)
-	if err == nil || !strings.Contains(err.Error(), "same alias") {
+	if err == nil || !strings.Contains(err.Error(), "both bind") {
 		t.Fatalf("want alias-collision err (sink output could not compile), got %v", err)
 	}
 	if !strings.Contains(err.Error(), `"fmt"`) || !strings.Contains(err.Error(), `"flag"`) {
@@ -602,6 +602,101 @@ func TestValidate_ImportAlias_MovedDeclVsSinkAlias(t *testing.T) {
 	err := validateRenderOp(op, sink, src)
 	if err == nil || !strings.Contains(err.Error(), "shadow") {
 		t.Fatalf("want moved-decl-vs-sink-alias err, got %v", err)
+	}
+}
+
+// The four tests below close the implicit-name (unaliased) import holes that
+// the alias-only checks above miss: an unaliased import's package name must be
+// guessed at parse level (implicitImportName), so a collision against it was
+// previously invisible and the sink was written broken or miscompiled. Each is
+// a cross-directory split (the only configuration where these holes write
+// non-compiling output; same-dir pre-states don't compile).
+
+// Hole 1: sink unaliased `import "fmt"` vs source `import fmt "other/path"`.
+// carryNamedImports re-adds the source's `fmt` alias, redeclaring the sink's
+// own `fmt` binding — the written sink would not compile.
+func TestValidate_ImportImplicit_SinkUnaliasedVsSourceAlias(t *testing.T) {
+	fset, src := mustParse(t, "package p\n\nimport fmt \"example.com/other\"\n\nfunc Foo() { fmt.X() }\n")
+	sinkFset, sink := mustParse(t, "package p\n\nimport \"fmt\"\n\nfunc Bar() { fmt.Println() }\n")
+	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
+	ex := extractMatches(fset, src, ms)
+	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
+	err := validateRenderOp(op, sink, src)
+	if err == nil || !strings.Contains(err.Error(), "both bind") {
+		t.Fatalf("want unaliased-sink-vs-source-alias collision err, got %v", err)
+	}
+	if !strings.Contains(err.Error(), `"fmt"`) || !strings.Contains(err.Error(), `"example.com/other"`) {
+		t.Fatalf("error should name both paths bound to fmt: %v", err)
+	}
+}
+
+// Hole 2: source unaliased `import "fmt"` vs sink alias `fmt "other/path"`.
+// The moved code's `fmt.Println` silently resolves to the sink's other/path —
+// a wrong-package miscompile, because goimports sees `fmt` already bound.
+func TestValidate_ImportImplicit_SourceUnaliasedVsSinkAlias(t *testing.T) {
+	fset, src := mustParse(t, "package p\n\nimport \"fmt\"\n\nfunc Foo() { fmt.Println() }\n")
+	sinkFset, sink := mustParse(t, "package p\n\nimport fmt \"example.com/other\"\n\nfunc Bar() { fmt.X() }\n")
+	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
+	ex := extractMatches(fset, src, ms)
+	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
+	err := validateRenderOp(op, sink, src)
+	if err == nil || !strings.Contains(err.Error(), "both bind") {
+		t.Fatalf("want source-unaliased-vs-sink-alias collision err, got %v", err)
+	}
+}
+
+// Hole 3: a moved declaration named like a sink unaliased import's package
+// (`func fmt` into a sink using `fmt.Println`). goimports prunes the now
+// shadowed import and the written sink does not compile, exit 0.
+func TestValidate_ImportImplicit_MovedDeclVsSinkUnaliasedImport(t *testing.T) {
+	fset, src := mustParse(t, "package p\n\nfunc fmt() int { return 0 }\n")
+	sinkFset, sink := mustParse(t, "package p\n\nimport \"fmt\"\n\nfunc Bar() { fmt.Println() }\n")
+	ms, _ := selectDecls(src, Config{Regex: "^fmt$"})
+	ex := extractMatches(fset, src, ms)
+	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
+	err := validateRenderOp(op, sink, src)
+	if err == nil || !strings.Contains(err.Error(), "shadow") {
+		t.Fatalf("want moved-decl-vs-sink-unaliased-import err, got %v", err)
+	}
+}
+
+// Hole 4: a sink declaration shadows the moved code's unaliased-import usage
+// (sink `func fmt` vs source `import "fmt"; fmt.Println`). The moved `fmt.X`
+// resolves to the sink's declaration instead of the package.
+func TestValidate_ImportImplicit_SinkDeclVsSourceUnaliasedImport(t *testing.T) {
+	fset, src := mustParse(t, "package p\n\nimport \"fmt\"\n\nfunc Foo() { fmt.Println() }\n")
+	sinkFset, sink := mustParse(t, "package p\n\nfunc fmt() int { return 0 }\n\nfunc Bar() {}\n")
+	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
+	ex := extractMatches(fset, src, ms)
+	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
+	err := validateRenderOp(op, sink, src)
+	if err == nil || !strings.Contains(err.Error(), "package level") {
+		t.Fatalf("want sink-decl-vs-source-unaliased-import err, got %v", err)
+	}
+}
+
+// TestImplicitImportName pins the goimports-style heuristic used to guess an
+// unaliased import's local binding. The last group is the accepted
+// false-positive class: the guess differs from the real package name, so a
+// collision check keyed on it can over-reject (escape hatch: explicit alias).
+func TestImplicitImportName(t *testing.T) {
+	cases := []struct {
+		path, want string
+	}{
+		{"fmt", "fmt"},
+		{"net/http", "http"},
+		{"example.com/foo/bar", "bar"},
+		{"github.com/foo/bar/v2", "bar"},    // hop over the /vN element
+		{"gopkg.in/yaml.v3", "yaml"},        // truncate at the dot before .vN
+		{"github.com/foo/go-cmp", "cmp"},    // strip the go- prefix
+		{"example.com/v3", "example"},       // hop to parent, then truncate at the dot
+		{"v3", "v3"},                        // a bare vN element has no parent dir
+		{"github.com/go-yaml/yaml", "yaml"}, // real package name == base; correct
+	}
+	for _, c := range cases {
+		if got := implicitImportName(c.path); got != c.want {
+			t.Errorf("implicitImportName(%q) = %q, want %q", c.path, got, c.want)
+		}
 	}
 }
 
