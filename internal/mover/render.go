@@ -2,6 +2,7 @@ package mover
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -70,7 +71,10 @@ func renderSink(op renderOp) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("render sink: %w", err)
 		}
-		movedBody := stripPackageClause(movedBytes)
+		movedBody, err := stripPackageClause(movedBytes)
+		if err != nil {
+			return nil, fmt.Errorf("render sink: %w", err)
+		}
 		combined = make([]byte, 0, len(existing)+1+len(movedBody))
 		combined = append(combined, existing...)
 		combined = append(combined, '\n')
@@ -187,18 +191,25 @@ func printNode(fset *token.FileSet, file *ast.File) ([]byte, error) {
 // Go file. The moved-decls segment is rendered as a standalone *ast.File
 // to preserve its associated comments; when concatenated after an
 // existing sink, the duplicate package clause must be stripped.
-func stripPackageClause(b []byte) []byte {
+//
+// printNode always emits a `package X\n` clause for a valid *ast.File, so a
+// missing clause or a clause with no terminating newline is an impossible
+// state. It is reported as an error rather than returning the input
+// unchanged or nil: the former would duplicate a package clause into the
+// sink, the latter would silently drop every moved declaration yet report
+// success (a content-loss bug, not a no-op).
+func stripPackageClause(b []byte) ([]byte, error) {
 	i := bytes.Index(b, []byte("package "))
 	if i < 0 {
-		return b
+		return nil, errors.New("rendered moved segment has no package clause")
 	}
 	nl := bytes.IndexByte(b[i:], '\n')
 	if nl < 0 {
-		return nil
+		return nil, errors.New("rendered moved segment has a package clause with no terminating newline")
 	}
 	rest := b[i+nl+1:]
 	for len(rest) > 0 && rest[0] == '\n' {
 		rest = rest[1:]
 	}
-	return rest
+	return rest, nil
 }

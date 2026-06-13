@@ -31,6 +31,40 @@ func Bar() {}
 	}
 }
 
+func TestStripPackageClause_StripsClause(t *testing.T) {
+	body, err := stripPackageClause([]byte("package p\n\nfunc Foo() {}\n"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(string(body), "package p") {
+		t.Fatalf("package clause not stripped:\n%s", body)
+	}
+	if !strings.Contains(string(body), "func Foo") {
+		t.Fatalf("moved body content lost:\n%s", body)
+	}
+}
+
+func TestStripPackageClause_NoNewlineErrorsNotDrops(t *testing.T) {
+	// A printed *ast.File always terminates its package clause with a newline.
+	// A "package X" with no trailing newline is an impossible state; it must
+	// fail loud rather than return nil, which would silently drop every moved
+	// declaration and report success (HIGH #1).
+	body, err := stripPackageClause([]byte("package p"))
+	if err == nil {
+		t.Fatalf("expected error for package clause without newline, got body %q", body)
+	}
+}
+
+func TestStripPackageClause_NoClauseErrorsNotDrops(t *testing.T) {
+	// printNode always emits a package clause for a valid *ast.File; its
+	// absence is an impossible state that must fail loud, not pass content
+	// through (or drop it) silently.
+	body, err := stripPackageClause([]byte("func Foo() {}\n"))
+	if err == nil {
+		t.Fatalf("expected error for bytes without package clause, got body %q", body)
+	}
+}
+
 func TestRender_RemovesUnusedImportOnMove(t *testing.T) {
 	fset, src := mustParse(t, `package p
 
