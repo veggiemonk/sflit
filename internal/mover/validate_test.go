@@ -78,6 +78,39 @@ func TestSameFile_DistinctExistingCaseAliasedFiles(t *testing.T) {
 	}
 }
 
+// TestSameFile_ExistingSourceNewCaseAliasedSink pins HIGH #2: an EXISTING
+// source (Handler.go) and a NOT-YET-EXISTING sink whose name folds to the same
+// key (handler.go) in the same directory must be reported as different on a
+// case-sensitive volume. The volume would have resolved the sink spelling to
+// the source's inode if they aliased (os.Stat would succeed); that the stat
+// fails proves they are distinct files, so a same-directory move to a new
+// case/normalization-variant name is legitimate and must not be rejected as
+// "a file cannot be its own sink." Skipped on case-insensitive volumes, where
+// the two names genuinely name one file and os.Stat(sink) resolves to it.
+func TestSameFile_ExistingSourceNewCaseAliasedSink(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "Handler.go")
+	snk := filepath.Join(dir, "handler.go")
+	if err := os.WriteFile(src, []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Probe case-sensitivity: if the sink spelling already resolves to the
+	// source's inode, the volume is case-insensitive and the scenario cannot
+	// exist here.
+	if _, err := os.Stat(snk); err == nil {
+		t.Skip("case-insensitive volume: Handler.go and handler.go are one file")
+	}
+	same, err := sameFile(src, snk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same {
+		t.Fatal(
+			"sameFile = true for existing source and new case-aliased sink on a case-sensitive volume, want false (legitimate same-dir move)",
+		)
+	}
+}
+
 func TestValidate_EmptySelection(t *testing.T) {
 	fset, src := mustParse(t, "package p\nfunc Foo(){}\n")
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, nil, false)

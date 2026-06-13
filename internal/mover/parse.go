@@ -8,9 +8,45 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
 )
+
+// topLevelNodes yields each top-level declaration node of f paired with the
+// keyword token that introduces it: token.FUNC for a *ast.FuncDecl, and the
+// enclosing GenDecl's token (token.TYPE / token.VAR / token.CONST) for each
+// *ast.TypeSpec or *ast.ValueSpec it contains. Import declarations are skipped
+// — they are carried and re-resolved by goimports, never part of the
+// package-name or reference walks.
+//
+// The token is the minimal parent context a spec needs to spell a var/const
+// selector key ([specKeys]) without re-deriving its GenDecl; callers that only
+// need node identity range with `for _, n := range …` and ignore it. It is the
+// single top-level walk behind the package-name collector ([validateImportAliases]),
+// the stranded-reference checks ([validateNoStrandedRefs], plan reverse pass),
+// the plan-dest map ([buildPlanDest]), and analyze's fact collector.
+func topLevelNodes(f *ast.File) iter.Seq2[token.Token, ast.Node] {
+	return func(yield func(token.Token, ast.Node) bool) {
+		for _, d := range f.Decls {
+			switch x := d.(type) {
+			case *ast.FuncDecl:
+				if !yield(token.FUNC, x) {
+					return
+				}
+			case *ast.GenDecl:
+				if x.Tok == token.IMPORT {
+					continue
+				}
+				for _, s := range x.Specs {
+					if !yield(x.Tok, s) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
 
 // fileSnapshot records the content hash of the exact bytes a parse ran on.
 // The commit step re-reads the file and compares sums to detect concurrent

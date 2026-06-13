@@ -153,27 +153,20 @@ func collectFacts(file *ast.File) fileFacts {
 	for _, b := range importBindings(file) {
 		f.importLocals[b.name] = true
 	}
-	for _, d := range file.Decls {
-		switch x := d.(type) {
-		case *ast.FuncDecl:
-			f.topLevel[x] = true
-			if x.Recv != nil && len(x.Recv.List) > 0 {
-				recv := receiverBaseName(x.Recv.List[0].Type)
-				if recv != "" {
-					if f.methodSet[recv] == nil {
-						f.methodSet[recv] = make(map[string]bool)
-					}
-					f.methodSet[recv][x.Name.Name] = true
-				}
-			}
-		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
-				continue
-			}
-			for _, s := range x.Specs {
-				f.topLevel[s] = true
-			}
+	for _, n := range topLevelNodes(file) {
+		f.topLevel[n] = true
+		fn, ok := n.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+			continue
 		}
+		recv := receiverBaseName(fn.Recv.List[0].Type)
+		if recv == "" {
+			continue
+		}
+		if f.methodSet[recv] == nil {
+			f.methodSet[recv] = make(map[string]bool)
+		}
+		f.methodSet[recv][fn.Name.Name] = true
 	}
 	return f
 }

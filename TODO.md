@@ -36,8 +36,30 @@ Entry format:
 - **Context:** confirmed duplications. (1) `lockAll`'s case-alias probe (`internal/mover/write.go`) re-opens the sidecar with flags/mode copy-pasted from `acquireFileLockInfo`, synced only by a nolint comment; a `sidecarAlreadyHeld` helper belongs in `lock.go` (which already hosts `acquireFileLockInfo` for this caller) and flattens the 6-deep probe nesting. (2) `validateImportAliases` Direction A hand-rolls package-level name extraction — a near-verbatim copy of `collisionKeys` that already diverges on blank handling — and Direction B filters methods by sniffing `strings.Contains(k, ".")` on the serialized key format; Direction A should consume `collisionKeys` (behavior-identical, verified) with a structural method filter.
 - **Why deferred:** quality-only; out of scope for the verification pass that confirmed them.
 - **Acceptance:** one sidecar-open site, one package-level-name rule; full suite green.
-- **`analyze` adds three more duplications of the same shape (2026-06-13 code review of ADR-0003 impl):** (4) `collectFacts` (`internal/mover/analyze.go`) rebuilds the top-level decl-node set (`FuncDecl` + non-import `GenDecl` specs) that `validateNoStrandedRefs` builds at `validate.go:509` — extract `topLevelDeclSet(*ast.File) map[any]bool`. (5) `genDeclValueNames` duplicates the `ValueSpec`-name loop in `collisionKeys` (`validate.go:81`, with the same `_` skip) — extract `valueSpecNames`. (6) `constraintsSection`'s build-constraint scan re-walks `file.Comments` calling `isBuildConstraintLine`, mirroring `buildConstraintLinesFromAST` (`edge_cases.go:9`) — analyze additionally needs the comment's *line number*, so either widen that helper to return positions or share the predicate. Fold these into the same consolidation pass.
+- **`analyze` adds more duplications of the same shape (2026-06-13 code review of ADR-0003 impl):** (5) `genDeclValueNames` duplicates the `ValueSpec`-name loop in `collisionKeys` (now `specNameKeys` in `validate.go`, with the same `_` skip) — extract `valueSpecNames`. (6) `constraintsSection`'s build-constraint scan re-walks `file.Comments` calling `isBuildConstraintLine`, mirroring `buildConstraintLinesFromAST` (`edge_cases.go:9`) — analyze additionally needs the comment's *line number*, so either widen that helper to return positions or share the predicate. Fold these into the same consolidation pass.
+- **Done (this entry's item 4):** the top-level decl-node walk (`FuncDecl` + non-import `GenDecl` specs) that `collectFacts`, `validateNoStrandedRefs` (forward + reverse), `validateImportAliases`, `buildPlanDest`, and the plan reverse-stranded pass each hand-copied is now one `topLevelNodes(*ast.File) iter.Seq2[token.Token, ast.Node]` in `parse.go` — the token pairs each spec with its enclosing `GenDecl` keyword so callers spell var/const keys without re-deriving the parent.
 - **Done (this entry's items 3 + 7):** the named-imports collection loop (`validate.go` ×2 + `render.go`) and `collectFacts`'s import-local-name computation are now one `importBindings(*ast.File)` predicate in `imports.go`, covering aliased and implicit-name (unaliased) imports.
+
+## `injectFileHeader` silently drops the header when no package clause is found
+
+- **Kind:** deferred improvement (LOW; cosmetic sibling of the `stripPackageClause` fix landed 2026-06-14).
+- **Context:** `injectFileHeader` (`internal/mover/render.go`) returns the bytes unchanged when `bytes.Contains(b, "package ")` is false, so a file header silently vanishes on the impossible branch. `stripPackageClause` (same file) was just changed to return an error on the equivalent "no package clause" / "no terminating newline" branches rather than dropping content; `injectFileHeader` should fail loud the same way for consistency.
+- **Why deferred:** `printNode` always emits a package clause for a valid `*ast.File`, so the branch is unreachable in practice and the loss is a missing comment, not lost code — lower stakes than the `stripPackageClause` content-drop. Scoped out of the 2026-06-14 HIGH-fix pass to keep it tight.
+- **Acceptance:** `injectFileHeader` returns `([]byte, error)` (or `renderSink` detects and errors), the error propagates up `renderSink`, the single caller is updated, and a red test pins the loud failure.
+
+## `pathFoldKey` climbs ancestors with O(depth²) `EvalSymlinks` calls
+
+- **Kind:** deferred improvement (perf, LOW/MED).
+- **Context:** `pathFoldKey` (`internal/mover/paths.go`) finds the longest existing ancestor by calling `filepath.EvalSymlinks` on the full path, then the parent, then the grandparent, etc. Each `EvalSymlinks` itself walks the whole prefix, so a path N components deep does ~O(N²) stat work. Called per path-identity guard (`sameFile`, `checkInvariants`, `dirIdentity`), i.e. per plan entry.
+- **Why deferred:** correctness-neutral; only bites very deep paths or large plans. Out of scope for the 2026-06-14 cleanup.
+- **Acceptance:** longest-existing-ancestor resolution is linear in path depth (e.g. descend from a known-existing root, or resolve once and trim), with the existing fold-key contract and `pathFoldKey` tests unchanged.
+
+## Triplicated "blocked splits" / analyze prose across schema.go, help.go, analyze.go
+
+- **Kind:** deferred improvement (DRY, LOW).
+- **Context:** the blocked-splits rules and analyze description prose are hand-maintained in three places — `--tool-schema` (`schema.go`), `-h` help text (`help.go`), and the analyze doc (`analyze.go`). They must be kept in sync by hand; drift is a latent doc bug. Consider generating the help text from the schema map (single source of truth).
+- **Why deferred:** quality-only; not part of the 2026-06-14 mover-cleanup scope.
+- **Acceptance:** one authoritative source for the blocked-splits/analyze prose, with `-h`, `--tool-schema`, and the analyze output derived from it; existing help/schema tests stay green.
 
 ## New sink could inherit the source's build constraints instead of rejecting
 

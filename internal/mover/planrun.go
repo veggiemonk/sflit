@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/token"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -364,8 +363,8 @@ func validatePlanStrandedRefs(src *ast.File, srcPath string, move bool, entries 
 		return nil
 	}
 	srcDir := pd.srcDir
-	for _, d := range src.Decls {
-		switch x := d.(type) {
+	for tok, n := range topLevelNodes(src) {
+		switch x := n.(type) {
 		case *ast.FuncDecl:
 			if pd.declDest[x] != srcDir {
 				continue // moves away; handled by the forward pass
@@ -373,39 +372,40 @@ func validatePlanStrandedRefs(src *ast.File, srcPath string, move bool, entries 
 			if away := pd.crossDirRefs(x, srcDir); len(away) > 0 {
 				return strandedReverseErr(srcPath, declKeys(x), away)
 			}
-		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
+		case *ast.ValueSpec:
+			if pd.declDest[x] != srcDir && pd.declDest[x] != "" {
+				continue // whole spec moves away
+			}
+			if pd.nameDest[x] != nil {
+				// Narrowed spec: the shared type and the kept names' values
+				// stay in the source; check only those.
+				if x.Type != nil {
+					if away := pd.crossDirRefs(x.Type, srcDir); len(away) > 0 {
+						return strandedReverseErr(srcPath, specKeys(tok, x), away)
+					}
+				}
+				for j, nm := range x.Names {
+					if pd.nameDest[x][nm.Name] != "" && pd.nameDest[x][nm.Name] != srcDir {
+						continue // this name moves away
+					}
+					if j >= len(x.Values) {
+						continue
+					}
+					if away := pd.crossDirRefs(x.Values[j], srcDir); len(away) > 0 {
+						return strandedReverseErr(srcPath, []string{nm.Name}, away)
+					}
+				}
 				continue
 			}
-			for _, s := range x.Specs {
-				if pd.declDest[s] != srcDir && pd.declDest[s] != "" {
-					continue // whole spec moves away
-				}
-				vs, ok := s.(*ast.ValueSpec)
-				if ok && pd.nameDest[vs] != nil {
-					// Narrowed spec: the shared type and the kept names' values
-					// stay in the source; check only those.
-					if vs.Type != nil {
-						if away := pd.crossDirRefs(vs.Type, srcDir); len(away) > 0 {
-							return strandedReverseErr(srcPath, specKeys(x.Tok, vs), away)
-						}
-					}
-					for j, n := range vs.Names {
-						if pd.nameDest[vs][n.Name] != "" && pd.nameDest[vs][n.Name] != srcDir {
-							continue // this name moves away
-						}
-						if j >= len(vs.Values) {
-							continue
-						}
-						if away := pd.crossDirRefs(vs.Values[j], srcDir); len(away) > 0 {
-							return strandedReverseErr(srcPath, []string{n.Name}, away)
-						}
-					}
-					continue
-				}
-				if away := pd.crossDirRefs(s, srcDir); len(away) > 0 {
-					return strandedReverseErr(srcPath, specKeys(x.Tok, s), away)
-				}
+			if away := pd.crossDirRefs(x, srcDir); len(away) > 0 {
+				return strandedReverseErr(srcPath, specKeys(tok, x), away)
+			}
+		case *ast.TypeSpec:
+			if pd.declDest[x] != srcDir && pd.declDest[x] != "" {
+				continue // whole spec moves away
+			}
+			if away := pd.crossDirRefs(x, srcDir); len(away) > 0 {
+				return strandedReverseErr(srcPath, specKeys(tok, x), away)
 			}
 		}
 	}
@@ -438,18 +438,8 @@ func buildPlanDest(src *ast.File, srcPath string, entries []planEntry) planDest 
 		declDest: make(map[any]string),
 		nameDest: make(map[*ast.ValueSpec]map[string]string),
 	}
-	for _, d := range src.Decls {
-		switch x := d.(type) {
-		case *ast.FuncDecl:
-			pd.declDest[x] = srcDir
-		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
-				continue
-			}
-			for _, s := range x.Specs {
-				pd.declDest[s] = srcDir
-			}
-		}
+	for _, n := range topLevelNodes(src) {
+		pd.declDest[n] = srcDir
 	}
 	for i := range entries {
 		dir := dirIdentity(entries[i].ps.Sink)

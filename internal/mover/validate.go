@@ -4,10 +4,79 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
-	"os"
-	"path/filepath"
 	"strings"
 )
+
+// keyMode spells a GenDecl's spec names into keys two ways from one walk:
+// the selector/report vocabulary (declKeys, specKeys) and the
+// package-namespace duplicate-detection keys (collisionKeys). The FuncDecl arm
+// is identical for both, so only these two flags vary.
+type keyMode struct {
+	prefix    bool // prepend "type "/"var "/"const " — the selector vocabulary
+	skipBlank bool // drop the blank identifier "_" (irrelevant to collisions)
+}
+
+// selectorKeyMode is the published -plan/-analyze selector vocabulary and
+// golden contract: prefixed names, blank "_" kept (1:1 with declared names).
+var selectorKeyMode = keyMode{prefix: true, skipBlank: false}
+
+// collisionKeyMode is the Go package-namespace view for duplicate detection:
+// bare names, blank "_" dropped (it never collides).
+var collisionKeyMode = keyMode{prefix: false, skipBlank: true}
+
+// declNameKeys is the single declaration-name walk behind declKeys,
+// collisionKeys, and (per spec) specKeys. A method with an unresolvable
+// generic receiver yields no key, matching the contract that such methods are
+// key-less.
+func declNameKeys(d ast.Decl, mode keyMode) []string {
+	switch x := d.(type) {
+	case *ast.FuncDecl:
+		if x.Recv == nil || len(x.Recv.List) == 0 {
+			return []string{x.Name.Name}
+		}
+		recv := receiverBaseName(x.Recv.List[0].Type)
+		if recv == "" {
+			return nil
+		}
+		return []string{recv + "." + x.Name.Name}
+	case *ast.GenDecl:
+		var keys []string
+		for _, s := range x.Specs {
+			keys = append(keys, specNameKeys(x.Tok, s, mode)...)
+		}
+		return keys
+	}
+	return nil
+}
+
+// specNameKeys spells one GenDecl spec per mode: TypeSpec to a type name,
+// ValueSpec to one key per declared name (handles `var a, b = …`).
+func specNameKeys(tok token.Token, s ast.Spec, mode keyMode) []string {
+	switch ss := s.(type) {
+	case *ast.TypeSpec:
+		if mode.prefix {
+			return []string{"type " + ss.Name.Name}
+		}
+		return []string{ss.Name.Name}
+	case *ast.ValueSpec:
+		prefix := ""
+		if mode.prefix {
+			prefix = "var "
+			if tok == token.CONST {
+				prefix = "const "
+			}
+		}
+		keys := make([]string, 0, len(ss.Names))
+		for _, n := range ss.Names {
+			if mode.skipBlank && n.Name == "_" {
+				continue
+			}
+			keys = append(keys, prefix+n.Name)
+		}
+		return keys
+	}
+	return nil
+}
 
 // declKeys returns stable name keys for the JSON Matched report.
 //
@@ -16,80 +85,18 @@ import (
 //	type decl:    ["type T"]  (one entry per TypeSpec in the group)
 //	var decl:     ["var X"]   (one entry per declared name, handles `var a, b = …`)
 //	const decl:   ["const X"]
-func declKeys(d ast.Decl) []string {
-	switch x := d.(type) {
-	case *ast.FuncDecl:
-		if x.Recv == nil || len(x.Recv.List) == 0 {
-			return []string{x.Name.Name}
-		}
-		recv := receiverBaseName(x.Recv.List[0].Type)
-		if recv == "" {
-			return nil
-		}
-		return []string{recv + "." + x.Name.Name}
-	case *ast.GenDecl:
-		var keys []string
-		for _, s := range x.Specs {
-			keys = append(keys, specKeys(x.Tok, s)...)
-		}
-		return keys
-	}
-	return nil
-}
+func declKeys(d ast.Decl) []string { return declNameKeys(d, selectorKeyMode) }
 
 // specKeys returns the declKeys-style name keys for one spec of a GenDecl
 // with the given keyword token.
 func specKeys(tok token.Token, s ast.Spec) []string {
-	switch ss := s.(type) {
-	case *ast.TypeSpec:
-		return []string{"type " + ss.Name.Name}
-	case *ast.ValueSpec:
-		kind := "var"
-		if tok == token.CONST {
-			kind = "const"
-		}
-		keys := make([]string, 0, len(ss.Names))
-		for _, n := range ss.Names {
-			keys = append(keys, kind+" "+n.Name)
-		}
-		return keys
-	}
-	return nil
+	return specNameKeys(tok, s, selectorKeyMode)
 }
 
 // collisionKeys returns names in the namespaces that matter for duplicate
 // declarations in a Go package. Top-level funcs, types, vars, and consts share
 // the package block, while methods are keyed by receiver type plus method name.
-func collisionKeys(d ast.Decl) []string {
-	switch x := d.(type) {
-	case *ast.FuncDecl:
-		if x.Recv == nil || len(x.Recv.List) == 0 {
-			return []string{x.Name.Name}
-		}
-		recv := receiverBaseName(x.Recv.List[0].Type)
-		if recv == "" {
-			return nil
-		}
-		return []string{recv + "." + x.Name.Name}
-	case *ast.GenDecl:
-		var keys []string
-		for _, s := range x.Specs {
-			switch ss := s.(type) {
-			case *ast.TypeSpec:
-				keys = append(keys, ss.Name.Name)
-			case *ast.ValueSpec:
-				for _, n := range ss.Names {
-					if n.Name == "_" {
-						continue
-					}
-					keys = append(keys, n.Name)
-				}
-			}
-		}
-		return keys
-	}
-	return nil
-}
+func collisionKeys(d ast.Decl) []string { return declNameKeys(d, collisionKeyMode) }
 
 func receiverBaseName(expr ast.Expr) string {
 	switch t := expr.(type) {
@@ -312,119 +319,6 @@ func validateDirectives(op renderOp, sameDirHint bool) error {
 	)
 }
 
-// pathFoldKey returns a comparison key for path that folds the same way the
-// lock layer does (foldKey in write.go: Unicode-normalization via norm.NFC,
-// then case via strings.ToLower), so a path-identity guard agrees with the lock
-// ordering on which spellings name one file. It is the single canonicalization
-// shared by the three path-identity guards that must catch a NOT-YET-EXISTING
-// aliased target — where there is no inode to os.SameFile against (sameFile,
-// checkInvariants, dirIdentity).
-//
-// To stay precise on the existing portion of the path it resolves the longest
-// existing ancestor (filepath.EvalSymlinks, which follows symlinks and merges
-// case/normalization aliases that the volume already collapsed), then appends
-// the cleaned, folded remainder that does not exist yet. foldKey is not APFS's
-// exact rule, but — exactly as canonicalLockOrder documents — any fold every
-// process computes identically yields a consistent key; exactness is irrelevant
-// for agreeing with the lock layer. The norm.NFC step in foldKey closes the
-// former blind spot: NFC/NFD spellings of one not-yet-existing remainder now
-// fold equal, so the duplicate-write guard catches them before commit.
-func pathFoldKey(path string) string {
-	abs, err := filepath.Abs(filepath.Clean(path))
-	if err != nil {
-		abs = filepath.Clean(path)
-	}
-	// Find the longest existing ancestor; EvalSymlinks canonicalizes it.
-	existing := abs
-	var remainder string
-	for {
-		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
-			if remainder == "" {
-				return foldKey(resolved)
-			}
-			return foldKey(filepath.Join(resolved, remainder))
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			break // reached root; nothing resolved
-		}
-		remainder = filepath.Join(filepath.Base(existing), remainder)
-		existing = parent
-	}
-	return foldKey(abs)
-}
-
-// sameFile reports whether the source and sink paths name one file.
-// Byte-equal cleaned absolute paths match without touching the filesystem;
-// otherwise the sink is stat-ed. When the sink EXISTS, identity is decided by
-// os.SameFile (inode), so case-aliased spellings and hardlinks on a
-// case-insensitive volume compare equal, while two genuinely distinct files
-// that merely fold to one key on a case-SENSITIVE volume (e.g. Handler.go and
-// handler.go, both present) are correctly reported as different — the inode is
-// the ground truth when it exists. Only when the sink does NOT exist yet (no
-// inode to compare) does it fall back to the case-folded key (pathFoldKey, the
-// same fold the lock layer uses): without it, two aliased new spellings would
-// both pass and clobber one inode at commit. The source is stat-ed only after
-// the sink resolves, so the unit-test convention of placeholder paths never
-// reaches it.
-func sameFile(source, sink string) (bool, error) {
-	src, err := filepath.Abs(filepath.Clean(source))
-	if err != nil {
-		return false, fmt.Errorf("resolve %s: %w", source, err)
-	}
-	snk, err := filepath.Abs(filepath.Clean(sink))
-	if err != nil {
-		return false, fmt.Errorf("resolve %s: %w", sink, err)
-	}
-	if src == snk {
-		return true, nil
-	}
-	sinkInfo, err := os.Stat(snk)
-	if err != nil {
-		// A sink that does not exist yet has no inode to os.SameFile against,
-		// so fall back to the case-folded key: it catches an aliased
-		// not-yet-existing target before commit would clobber one inode.
-		//nolint:nilerr // a missing sink is expected, not an error: fold-key decides
-		return pathFoldKey(source) == pathFoldKey(sink), nil
-	}
-	srcInfo, err := os.Stat(src)
-	if err != nil {
-		return false, fmt.Errorf("stat source %s: %w", source, err)
-	}
-	return os.SameFile(srcInfo, sinkInfo), nil
-}
-
-// sameDir reports whether two file paths resolve to the same parent
-// directory. Byte-equal cleaned absolute paths match without touching the
-// filesystem, so relative and absolute spellings of one directory compare
-// equal; otherwise both directories are stat-ed so that case-aliased
-// spellings on a case-insensitive volume, normalization aliases, and
-// symlinked aliases (os.Stat follows symlinks) compare equal via
-// os.SameFile. A sink directory that cannot be stat-ed (typically: not
-// created yet) cannot be the source's existing directory.
-func sameDir(a, b string) (bool, error) {
-	da, err := filepath.Abs(filepath.Dir(filepath.Clean(a)))
-	if err != nil {
-		return false, fmt.Errorf("resolve directory of %s: %w", a, err)
-	}
-	db, err := filepath.Abs(filepath.Dir(filepath.Clean(b)))
-	if err != nil {
-		return false, fmt.Errorf("resolve directory of %s: %w", b, err)
-	}
-	if da == db {
-		return true, nil
-	}
-	dbInfo, err := os.Stat(db)
-	if err != nil {
-		return false, nil //nolint:nilerr // a sink directory that cannot be stat-ed cannot be the source's existing directory
-	}
-	daInfo, err := os.Stat(da)
-	if err != nil {
-		return false, fmt.Errorf("stat directory of %s: %w", a, err)
-	}
-	return os.SameFile(daInfo, dbInfo), nil
-}
-
 // validateImportAliases rejects a split whose sink already binds an alias
 // the source binds to a different path: carryNamedImports re-adds the
 // source's named imports to the combined sink, so the written file would
@@ -462,26 +356,18 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	// receivers, types, vars, consts — methods do NOT bind package-level
 	// names).
 	sinkDeclNames := make(map[string]bool)
-	for _, d := range origSink.Decls {
-		switch x := d.(type) {
+	for _, n := range topLevelNodes(origSink) {
+		switch x := n.(type) {
 		case *ast.FuncDecl:
 			if x.Recv == nil || len(x.Recv.List) == 0 {
 				sinkDeclNames[x.Name.Name] = true
 			}
-		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
-				continue
-			}
-			for _, s := range x.Specs {
-				switch ss := s.(type) {
-				case *ast.TypeSpec:
-					sinkDeclNames[ss.Name.Name] = true
-				case *ast.ValueSpec:
-					for _, n := range ss.Names {
-						if n.Name != "_" {
-							sinkDeclNames[n.Name] = true
-						}
-					}
+		case *ast.TypeSpec:
+			sinkDeclNames[x.Name.Name] = true
+		case *ast.ValueSpec:
+			for _, nm := range x.Names {
+				if nm.Name != "_" {
+					sinkDeclNames[nm.Name] = true
 				}
 			}
 		}
@@ -538,249 +424,6 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	}
 
 	return nil
-}
-
-// validateNoStrandedRefs rejects cross-directory splits that would tear
-// package-internal references apart: the sink lives in a different
-// directory, hence a different package instance, so a moved declaration
-// referencing a top-level name that stays behind — or, on move, a staying
-// declaration referencing a name that leaves — produces files that cannot
-// compile. Resolution is parser-level and file-local: locals that shadow a
-// top-level name resolve to the local and are not flagged, and references
-// from or to sibling files of the source package are invisible to this
-// check (non-goal: whole-package analysis needs go/types and the full
-// directory).
-// sameDirHint is the precomputed sameDir result from validateRenderOp.
-func validateNoStrandedRefs(op renderOp, sameDirHint bool) error {
-	if sameDirHint || len(op.extracted) == 0 {
-		return nil
-	}
-
-	// Top-level declaration nodes of the source file; idents resolve to
-	// these via ast.Object.Decl. ImportSpecs are excluded — imports are
-	// carried and re-resolved by goimports, never stranded.
-	topLevel := make(map[any]bool)
-	for _, d := range op.SrcFile.Decls {
-		switch x := d.(type) {
-		case *ast.FuncDecl:
-			topLevel[x] = true
-		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
-				continue
-			}
-			for _, s := range x.Specs {
-				topLevel[s] = true
-			}
-		}
-	}
-
-	// What travels with the selection: whole funcs, whole specs, or single
-	// names of a narrowed multi-name spec (mirrors applyMove's classification).
-	travelling, travellingNames := op.travelSet()
-
-	// classify reports whether id resolves to a top-level name of the
-	// source file, and whether that name travels with the selection.
-	classify := func(id *ast.Ident) (isTopLevel, travels bool) {
-		if id.Obj == nil || id.Obj.Decl == nil {
-			return false, false
-		}
-		decl := id.Obj.Decl
-		if !topLevel[decl] {
-			return false, false
-		}
-		if travelling[decl] {
-			return true, true
-		}
-		if vs, ok := decl.(*ast.ValueSpec); ok && travellingNames[vs] != nil {
-			return true, travellingNames[vs][id.Name]
-		}
-		return true, false
-	}
-
-	// refs collects, deduplicated, the top-level names n references whose
-	// travel direction matches travels.
-	refs := func(n ast.Node, travels bool) []string {
-		var out []string
-		seen := make(map[string]bool)
-		skip := fieldNameKeys(n)
-		ast.Inspect(n, func(node ast.Node) bool {
-			id, ok := node.(*ast.Ident)
-			if !ok || skip[id] {
-				return true
-			}
-			if isTop, t := classify(id); isTop && t == travels && !seen[id.Name] {
-				seen[id.Name] = true
-				out = append(out, id.Name)
-			}
-			return true
-		})
-		return out
-	}
-
-	// Forward: a moved declaration must not reference names staying behind.
-	for _, e := range op.extracted {
-		if stranded := refs(e.Decl, false); len(stranded) > 0 {
-			return fmt.Errorf(
-				"cannot %s declarations from %s into a different directory %s: %s references %s, which stays behind in the source package; move them together or refactor first",
-				op.opVerb(),
-				op.SrcPath,
-				op.SinkPath,
-				strings.Join(declKeys(e.Decl), ", "),
-				strings.Join(stranded, ", "),
-			)
-		}
-	}
-
-	// Reverse, move only (a copy removes nothing): a staying declaration
-	// must not reference names that leave.
-	if !op.Move {
-		return nil
-	}
-	torn := func(n ast.Node, keys []string) error {
-		if away := refs(n, true); len(away) > 0 {
-			return fmt.Errorf(
-				"cannot move out of %s into different directory %s: remaining declaration %s references %s, which would move away; move them together or refactor first",
-				op.SrcPath,
-				op.SinkPath,
-				strings.Join(keys, ", "),
-				strings.Join(away, ", "),
-			)
-		}
-		return nil
-	}
-	for _, d := range op.SrcFile.Decls {
-		switch x := d.(type) {
-		case *ast.FuncDecl:
-			if travelling[x] {
-				continue
-			}
-			if err := torn(x, declKeys(x)); err != nil {
-				return err
-			}
-		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
-				continue
-			}
-			for _, s := range x.Specs {
-				if travelling[s] {
-					continue
-				}
-				if vs, ok := s.(*ast.ValueSpec); ok && travellingNames[vs] != nil {
-					// Narrowed spec: only the kept names' values
-					// (1:1 with names — the shared-value case is rejected
-					// upstream) and the shared type stay behind.
-					if vs.Type != nil {
-						if err := torn(vs.Type, specKeys(x.Tok, vs)); err != nil {
-							return err
-						}
-					}
-					for j, n := range vs.Names {
-						if travellingNames[vs][n.Name] || j >= len(vs.Values) {
-							continue
-						}
-						if err := torn(vs.Values[j], []string{n.Name}); err != nil {
-							return err
-						}
-					}
-					continue
-				}
-				if err := torn(s, specKeys(x.Tok, s)); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// fieldNameKeys returns the bare-ident composite-literal keys under n that
-// are struct field names, not expressions: the parser resolves T{helper: 1}
-// keys against file scope (go.dev/issue/45160), so without skipping them the
-// reference walk sees phantom references to same-file top-level names. Keys
-// of map and array literals ARE expressions and are not collected. A
-// literal's kind is judged syntactically, chasing file-local type
-// declarations; types this file cannot resolve (imported, sibling-file) are
-// treated as structs — phantom rejections are the worse failure here, and
-// an unjudgeable map key joins the documented file-local blind spots.
-func fieldNameKeys(n ast.Node) map[*ast.Ident]bool {
-	skip := make(map[*ast.Ident]bool)
-	ast.Inspect(n, func(node ast.Node) bool {
-		// Nil-typed nested literals are reached through their typed
-		// ancestor, which knows their element type.
-		if lit, ok := node.(*ast.CompositeLit); ok && lit.Type != nil {
-			markFieldNameKeys(lit, lit.Type, skip)
-		}
-		return true
-	})
-	return skip
-}
-
-// markFieldNameKeys records lit's field-name keys into skip, recursing into
-// nil-typed (elided) nested literals with the key/element type inherited
-// from typ.
-func markFieldNameKeys(lit *ast.CompositeLit, typ ast.Expr, skip map[*ast.Ident]bool) {
-	var keyType, elemType ast.Expr
-	structLike := false
-	switch t := underlyingLocalType(typ).(type) {
-	case *ast.MapType:
-		keyType, elemType = t.Key, t.Value
-	case *ast.ArrayType:
-		elemType = t.Elt
-	default:
-		structLike = true
-	}
-	for _, el := range lit.Elts {
-		val := el
-		if kv, ok := el.(*ast.KeyValueExpr); ok {
-			val = kv.Value
-			switch {
-			case structLike:
-				if id, ok := kv.Key.(*ast.Ident); ok {
-					skip[id] = true
-				}
-			default:
-				if klit, ok := kv.Key.(*ast.CompositeLit); ok && klit.Type == nil {
-					markFieldNameKeys(klit, keyType, skip)
-				}
-			}
-		}
-		if vlit, ok := val.(*ast.CompositeLit); ok && vlit.Type == nil {
-			markFieldNameKeys(vlit, elemType, skip)
-		}
-	}
-}
-
-// underlyingLocalType chases parentheses, generic instantiations, pointers,
-// and type declarations resolvable in this file (including aliases) to the
-// syntactic underlying type; anything it cannot resolve file-locally is
-// returned as-is. Pointers occur only as inherited element types of elided
-// literals ([]*M{{…}}); a spelled literal type is never a pointer. Bounded
-// because parser objects can be cyclic on invalid input.
-func underlyingLocalType(typ ast.Expr) ast.Expr {
-	for range 64 {
-		switch t := typ.(type) {
-		case *ast.ParenExpr:
-			typ = t.X
-		case *ast.StarExpr:
-			typ = t.X
-		case *ast.IndexExpr: // M[T]
-			typ = t.X
-		case *ast.IndexListExpr: // M[T, U]
-			typ = t.X
-		case *ast.Ident:
-			if t.Obj == nil {
-				return typ
-			}
-			ts, ok := t.Obj.Decl.(*ast.TypeSpec)
-			if !ok {
-				return typ
-			}
-			typ = ts.Type
-		default:
-			return typ
-		}
-	}
-	return typ
 }
 
 func validateBuildConstraints(op renderOp) error {
