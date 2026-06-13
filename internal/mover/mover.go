@@ -189,8 +189,18 @@ func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool, planPath
 	fs.StringVar(&cfg.Sink, "sink", "", "sink Go file")
 	fs.StringVar(&cfg.Regex, "regex", "", "name regex")
 	fs.StringVar(&cfg.Receiver, "receiver", "", "receiver type name")
-	fs.StringVar(planPath, "plan", "", "JSON batch plan file (or - for stdin); mutually exclusive with the single-shot flags")
-	fs.BoolVar(dryRun, "dry-run", false, "validate a -plan and print the preview (matched/remaining) without writing; plan mode only")
+	fs.StringVar(
+		planPath,
+		"plan",
+		"",
+		"JSON batch plan file (or - for stdin); mutually exclusive with the single-shot flags",
+	)
+	fs.BoolVar(
+		dryRun,
+		"dry-run",
+		false,
+		"validate a -plan and print the preview (matched/remaining) without writing; plan mode only",
+	)
 	fs.BoolVar(&cfg.Move, "move", false, "delete matched decls from source")
 	fs.IntVar(
 		&cfg.Retries,
@@ -315,7 +325,11 @@ func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) 
 	// source/sink/selectors, so mixing the two is a usage error (exit 2).
 	if planSet(fs) {
 		if conflict := planFlagConflict(fs); conflict != "" {
-			_, _ = fmt.Fprintf(stderr, "sflit: -plan cannot be combined with -%s; the plan carries source, sinks, and selectors\n", conflict)
+			_, _ = fmt.Fprintf(
+				stderr,
+				"sflit: -plan cannot be combined with -%s; the plan carries source, sinks, and selectors\n",
+				conflict,
+			)
 			return 2
 		}
 		return runPlanCLI(planPath, cfg.Retries, logger, stdin, stdout, stderr, jsonOutput, dryRun)

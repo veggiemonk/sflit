@@ -42,24 +42,85 @@ func TestDecodePlan_Strict(t *testing.T) {
 func TestPlanValidate(t *testing.T) {
 	tests := []struct {
 		name    string
+		wantErr string
 		plan    Plan
-		wantErr string // substring; "" = valid
 	}{
-		{"ok regex", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X"}}}, ""},
-		{"ok keys", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"Foo", "T.Bar"}}}}, ""},
-		{"ok receiver", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Receiver: "T"}}}, ""},
-		{"no source", Plan{Splits: []PlanSplit{{Sink: "b.go", Regex: "^X"}}}, "missing source"},
-		{"empty splits", Plan{Source: "a.go"}, "splits is empty"},
-		{"no sink", Plan{Source: "a.go", Splits: []PlanSplit{{Regex: "^X"}}}, "missing sink"},
-		{"keys and regex", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"Foo"}, Regex: "^X"}}}, "mutually exclusive"},
-		{"keys and receiver", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"Foo"}, Receiver: "T"}}}, "mutually exclusive"},
-		{"no selector", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go"}}}, "needs one selector"},
-		{"bad regex", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "("}}}, "invalid regex"},
-		{"empty key", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{""}}}}, "empty key"},
-		{"malformed key", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"type "}}}}, "malformed key"},
-		{"ok header", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "b.go — the X half"}}}, ""},
-		{"newline header", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "line one\nline two"}}}, "header must be a single line"},
-		{"carriage-return header", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "line one\rline two"}}}, "header must be a single line"},
+		{name: "ok regex", plan: Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X"}}}},
+		{
+			name: "ok keys",
+			plan: Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"Foo", "T.Bar"}}}},
+		},
+		{name: "ok receiver", plan: Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Receiver: "T"}}}},
+		{
+			name:    "no source",
+			plan:    Plan{Splits: []PlanSplit{{Sink: "b.go", Regex: "^X"}}},
+			wantErr: "missing source",
+		},
+		{name: "empty splits", plan: Plan{Source: "a.go"}, wantErr: "splits is empty"},
+		{
+			name:    "no sink",
+			plan:    Plan{Source: "a.go", Splits: []PlanSplit{{Regex: "^X"}}},
+			wantErr: "missing sink",
+		},
+		{
+			name: "keys and regex",
+			plan: Plan{
+				Source: "a.go",
+				Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"Foo"}, Regex: "^X"}},
+			},
+			wantErr: "mutually exclusive",
+		},
+		{
+			name: "keys and receiver",
+			plan: Plan{
+				Source: "a.go",
+				Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"Foo"}, Receiver: "T"}},
+			},
+			wantErr: "mutually exclusive",
+		},
+		{
+			name:    "no selector",
+			plan:    Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go"}}},
+			wantErr: "needs one selector",
+		},
+		{
+			name:    "bad regex",
+			plan:    Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "("}}},
+			wantErr: "invalid regex",
+		},
+		{
+			name:    "empty key",
+			plan:    Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{""}}}},
+			wantErr: "empty key",
+		},
+		{
+			name:    "malformed key",
+			plan:    Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"type "}}}},
+			wantErr: "malformed key",
+		},
+		{
+			name: "ok header",
+			plan: Plan{
+				Source: "a.go",
+				Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "b.go — the X half"}},
+			},
+		},
+		{
+			name: "newline header",
+			plan: Plan{
+				Source: "a.go",
+				Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "line one\nline two"}},
+			},
+			wantErr: "header must be a single line",
+		},
+		{
+			name: "carriage-return header",
+			plan: Plan{
+				Source: "a.go",
+				Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "line one\rline two"}},
+			},
+			wantErr: "header must be a single line",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,7 +168,7 @@ const (
 `
 
 func matchedKeysOf(matches []match) []string {
-	var ks []string
+	ks := make([]string, 0, len(matches))
 	for _, m := range matches {
 		ks = append(ks, declKeys(m.Decl)...)
 	}
@@ -118,20 +179,24 @@ func matchedKeysOf(matches []match) []string {
 func TestSelectByKeys(t *testing.T) {
 	tests := []struct {
 		name    string
+		wantErr string
 		keys    []string
 		want    []string
-		wantErr string
 	}{
-		{"func", []string{"Foo"}, []string{"Foo"}, ""},
-		{"method", []string{"T.Bar"}, []string{"T.Bar"}, ""},
-		{"type narrowed", []string{"type U"}, []string{"type U"}, ""},
-		{"var narrowed", []string{"var A"}, []string{"var A"}, ""},
-		{"const narrowed", []string{"const X"}, []string{"const X"}, ""},
-		{"mixed", []string{"Foo", "T.Bar", "type T", "var B"}, []string{"Foo", "T.Bar", "type T", "var B"}, ""},
-		{"unknown func", []string{"Nope"}, nil, `unknown key "Nope"`},
-		{"unknown method", []string{"T.Nope"}, nil, `unknown key "T.Nope"`},
-		{"wrong kind", []string{"var Foo"}, nil, `unknown key "var Foo"`},
-		{"multiple unknown", []string{"Nope", "Zip"}, nil, "unknown keys"},
+		{name: "func", keys: []string{"Foo"}, want: []string{"Foo"}},
+		{name: "method", keys: []string{"T.Bar"}, want: []string{"T.Bar"}},
+		{name: "type narrowed", keys: []string{"type U"}, want: []string{"type U"}},
+		{name: "var narrowed", keys: []string{"var A"}, want: []string{"var A"}},
+		{name: "const narrowed", keys: []string{"const X"}, want: []string{"const X"}},
+		{
+			name: "mixed",
+			keys: []string{"Foo", "T.Bar", "type T", "var B"},
+			want: []string{"Foo", "T.Bar", "type T", "var B"},
+		},
+		{name: "unknown func", keys: []string{"Nope"}, wantErr: `unknown key "Nope"`},
+		{name: "unknown method", keys: []string{"T.Nope"}, wantErr: `unknown key "T.Nope"`},
+		{name: "wrong kind", keys: []string{"var Foo"}, wantErr: `unknown key "var Foo"`},
+		{name: "multiple unknown", keys: []string{"Nope", "Zip"}, wantErr: "unknown keys"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -185,22 +250,22 @@ func Make[T any]() T { var z T; return z }
 func TestSelectByKeys_Generics(t *testing.T) {
 	tests := []struct {
 		name    string
+		wantErr string
 		keys    []string
 		want    []string
-		wantErr string
 	}{
 		// Bracketed forms (the bug): must select the same as the base form.
-		{"generic method brackets", []string{"Box[T].Get"}, []string{"Box.Get"}, ""},
-		{"generic type brackets", []string{"type Box[T]"}, []string{"type Box"}, ""},
-		{"multi-param method brackets", []string{"Pair[K,V].Key"}, []string{"Pair.Key"}, ""},
-		{"multi-param type brackets", []string{"type Pair[K, V]"}, []string{"type Pair"}, ""},
-		{"generic func brackets", []string{"Make[T]"}, []string{"Make"}, ""},
+		{name: "generic method brackets", keys: []string{"Box[T].Get"}, want: []string{"Box.Get"}},
+		{name: "generic type brackets", keys: []string{"type Box[T]"}, want: []string{"type Box"}},
+		{name: "multi-param method brackets", keys: []string{"Pair[K,V].Key"}, want: []string{"Pair.Key"}},
+		{name: "multi-param type brackets", keys: []string{"type Pair[K, V]"}, want: []string{"type Pair"}},
+		{name: "generic func brackets", keys: []string{"Make[T]"}, want: []string{"Make"}},
 		// Base forms (analyze round-trip) still resolve.
-		{"generic method base", []string{"Box.Get"}, []string{"Box.Get"}, ""},
-		{"generic type base", []string{"type Box"}, []string{"type Box"}, ""},
-		{"generic func base", []string{"Make"}, []string{"Make"}, ""},
+		{name: "generic method base", keys: []string{"Box.Get"}, want: []string{"Box.Get"}},
+		{name: "generic type base", keys: []string{"type Box"}, want: []string{"type Box"}},
+		{name: "generic func base", keys: []string{"Make"}, want: []string{"Make"}},
 		// A genuinely absent decl is still a sharp unknown-key error.
-		{"unknown generic method", []string{"Box[T].Nope"}, nil, `unknown key "Box[T].Nope"`},
+		{name: "unknown generic method", keys: []string{"Box[T].Nope"}, wantErr: `unknown key "Box[T].Nope"`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

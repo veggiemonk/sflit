@@ -30,7 +30,12 @@ func newMoveCommit(srcSnap fileSnapshot, srcBytes []byte, sinkSnap fileSnapshot,
 func newCopyCommit(srcSnap, sinkSnap fileSnapshot, sinkBytes []byte) commit {
 	return commit{
 		entries: []commitEntry{
-			{label: "sink", snap: sinkSnap, data: sinkBytes, wrapRenameErr: func(err error) error { return err }},
+			{
+				label:         "sink",
+				snap:          sinkSnap,
+				data:          sinkBytes,
+				wrapRenameErr: func(err error) error { return err },
+			},
 		},
 		verifyOnly: []fileSnapshot{srcSnap},
 	}

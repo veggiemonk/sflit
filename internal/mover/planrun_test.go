@@ -74,10 +74,15 @@ func Other() {}
 		t.Errorf("b.go missing FilterB:\n%s", b)
 	}
 	big := planRead(t, dir, "big.go")
-	if strings.Contains(big, "FilterA") || strings.Contains(big, "FilterB") || !strings.Contains(big, "func Other()") {
+	if strings.Contains(big, "FilterA") || strings.Contains(big, "FilterB") ||
+		!strings.Contains(big, "func Other()") {
 		t.Errorf("big.go wrong after move:\n%s", big)
 	}
-	if err := TypeCheckFiles(filepath.Join(dir, "big.go"), filepath.Join(dir, "a.go"), filepath.Join(dir, "b.go")); err != nil {
+	if err := TypeCheckFiles(
+		filepath.Join(dir, "big.go"),
+		filepath.Join(dir, "a.go"),
+		filepath.Join(dir, "b.go"),
+	); err != nil {
 		t.Errorf("type check: %v", err)
 	}
 }
@@ -143,38 +148,38 @@ func helper() int { return 1 }
 func TestRunPlan_DisjointnessErrors(t *testing.T) {
 	tests := []struct {
 		name    string
-		plan    Plan
 		wantErr string
+		plan    Plan
 	}{
 		{
-			"overlapping selection",
-			Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
+			name: "overlapping selection",
+			plan: Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
 				{Sink: "a.go", Regex: "^Filter"},
 				{Sink: "b.go", Regex: "FilterA"},
 			}},
-			"both select FilterA",
+			wantErr: "both select FilterA",
 		},
 		{
-			"duplicate sink",
-			Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
+			name: "duplicate sink",
+			plan: Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
 				{Sink: "a.go", Keys: []string{"FilterA"}},
 				{Sink: "a.go", Keys: []string{"FilterB"}},
 			}},
-			"target the same sink",
+			wantErr: "target the same sink",
 		},
 		{
-			"sink is source",
-			Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
+			name: "sink is source",
+			plan: Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
 				{Sink: "big.go", Keys: []string{"FilterA"}},
 			}},
-			"same file as the source",
+			wantErr: "same file as the source",
 		},
 		{
-			"unknown key",
-			Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
+			name: "unknown key",
+			plan: Plan{Source: "big.go", Move: true, Splits: []PlanSplit{
 				{Sink: "a.go", Keys: []string{"Nope"}},
 			}},
-			`unknown key "Nope"`,
+			wantErr: `unknown key "Nope"`,
 		},
 	}
 	for _, tc := range tests {
@@ -284,7 +289,11 @@ func Other() {}
 		fired = true
 		// Change a participating sink after render, before commit: the
 		// pre-image hash no longer matches and the commit conflicts.
-		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package p\n\nvar x = 1\n"), 0o600); err != nil {
+		if err := os.WriteFile(
+			filepath.Join(dir, "a.go"),
+			[]byte("package p\n\nvar x = 1\n"),
+			0o600,
+		); err != nil {
 			t.Fatal(err)
 		}
 	}

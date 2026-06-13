@@ -66,16 +66,27 @@ func TestRunCLI_PlanMode(t *testing.T) {
 
 	tests := []struct {
 		name  string
-		args  []string
 		stdin string
-		want  int
 		errOn string
+		args  []string
+		want  int
 	}{
-		{"flag conflict", []string{"-plan", "plan.json", "-move"}, "", 2, "cannot be combined with -move"},
-		{"malformed stdin", []string{"-plan", "-"}, "{not json", 2, ""},
-		{"unknown field", []string{"-plan", "-"}, `{"source":"big.go","nope":1,"splits":[]}`, 2, "unknown field"},
-		{"missing plan file", []string{"-plan", "absent.json"}, "", 1, ""},
-		{"ok", []string{"-plan", "plan.json", "-json"}, "", 0, ""},
+		{
+			name:  "flag conflict",
+			args:  []string{"-plan", "plan.json", "-move"},
+			want:  2,
+			errOn: "cannot be combined with -move",
+		},
+		{name: "malformed stdin", args: []string{"-plan", "-"}, stdin: "{not json", want: 2},
+		{
+			name:  "unknown field",
+			args:  []string{"-plan", "-"},
+			stdin: `{"source":"big.go","nope":1,"splits":[]}`,
+			want:  2,
+			errOn: "unknown field",
+		},
+		{name: "missing plan file", args: []string{"-plan", "absent.json"}, want: 1},
+		{name: "ok", args: []string{"-plan", "plan.json", "-json"}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

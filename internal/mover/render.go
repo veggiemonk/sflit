@@ -93,8 +93,8 @@ func renderSink(op renderOp) ([]byte, error) {
 // the rendered bytes. If no package clause is found the bytes are returned
 // unchanged (defensive; printNode always emits one for a valid *ast.File).
 func injectFileHeader(header string, b []byte) []byte {
-	i := bytes.Index(b, []byte("package "))
-	if i < 0 {
+	found := bytes.Contains(b, []byte("package "))
+	if !found {
 		return b
 	}
 	prefix := []byte("// " + header + "\n\n")

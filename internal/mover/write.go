@@ -49,9 +49,9 @@ var errConflict = errors.New("conflict: file changed since parse")
 // before the rename loop. It is a test seam (mirrors Config.testHookBeforeCommit)
 // for injecting a deterministic post-verify rename failure; nil in production.
 type commit struct {
+	beforeRename func()
 	entries      []commitEntry
 	verifyOnly   []fileSnapshot
-	beforeRename func()
 }
 
 // lockSnaps returns the pre-image snapshots of every written entry — the set
@@ -90,7 +90,11 @@ func (c commit) checkInvariants() error {
 	for _, e := range c.entries {
 		key := pathFoldKey(e.snap.path)
 		if prev, ok := written[key]; ok {
-			return fmt.Errorf("commit has duplicate write targets %q and %q for one file", prev, e.snap.path)
+			return fmt.Errorf(
+				"commit has duplicate write targets %q and %q for one file",
+				prev,
+				e.snap.path,
+			)
 		}
 		written[key] = e.snap.path
 	}
@@ -243,8 +247,8 @@ func (c commit) verify() error {
 type commitEntry struct {
 	wrapRenameErr func(error) error
 	label         string
-	snap          fileSnapshot
 	data          []byte
+	snap          fileSnapshot
 }
 
 // run is the shared lock→verify→rename atom for every commit shape. It stages
@@ -278,15 +282,15 @@ func (c commit) run() error {
 	stagedList := make([]staged, 0, len(entries))
 
 	// cleanupOne removes a temp and any dirs this entry's writeTempFile created.
-	cleanupOne := func(s staged) {
+	cleanupOne := func(s *staged) {
 		_ = os.Remove(filepath.Clean(s.tmp))
 		if s.createdDir != "" {
 			removeCreatedDirTree(filepath.Dir(s.entry.snap.path), filepath.Dir(s.createdDir))
 		}
 	}
 	cleanupAll := func() {
-		for _, s := range stagedList {
-			cleanupOne(s)
+		for i := range stagedList {
+			cleanupOne(&stagedList[i])
 		}
 	}
 
@@ -332,7 +336,8 @@ func (c commit) run() error {
 	// the temp to that mode, then rename. Mode is sampled here — not in
 	// writeTempFile — so a chmod between staging and locking is not silently
 	// reverted by the rename.
-	for i, s := range stagedList {
+	for i := range stagedList {
+		s := &stagedList[i]
 		mode := fs.FileMode(0o644)
 		if info, statErr := os.Stat(filepath.Clean(s.entry.snap.path)); statErr == nil {
 			mode = info.Mode().Perm()
@@ -343,18 +348,20 @@ func (c commit) run() error {
 			// error must say so — stagedList[:i] now holds the data and a
 			// re-run collides on it without the breadcrumb.
 			release()
-			for _, rem := range stagedList[i:] {
-				cleanupOne(rem)
+			rem := stagedList[i:]
+			for k := range rem {
+				cleanupOne(&rem[k])
 			}
 			if i > 0 {
 				committed := make([]string, 0, i)
-				for _, prev := range stagedList[:i] {
+				prev := stagedList[:i]
+				for k := range prev {
 					committed = append(
 						committed,
 						fmt.Sprintf(
 							"%s already committed at %s",
-							prev.entry.label,
-							prev.entry.snap.path,
+							prev[k].entry.label,
+							prev[k].entry.snap.path,
 						),
 					)
 				}
@@ -372,8 +379,9 @@ func (c commit) run() error {
 			// committed-sink breadcrumb on the pair's src entry (pinned string).
 			release()
 			cleanupOne(s)
-			for _, rem := range stagedList[i+1:] {
-				cleanupOne(rem)
+			rem := stagedList[i+1:]
+			for k := range rem {
+				cleanupOne(&rem[k])
 			}
 			return s.entry.wrapRenameErr(err)
 		}

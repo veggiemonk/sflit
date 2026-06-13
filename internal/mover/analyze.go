@@ -101,11 +101,11 @@ func analyzeFile(path string) (string, error) {
 type declLine struct {
 	nodeID    string
 	sig       string
-	startLn   int
-	endLn     int
 	uses      []string
 	refs      []string
 	iotaGroup []string
+	startLn   int
+	endLn     int
 	exported  bool
 }
 
@@ -164,10 +164,10 @@ func collectFacts(file *ast.File) fileFacts {
 // refCtx carries the per-decl inputs of the syntactic reference walk.
 type refCtx struct {
 	facts    fileFacts
-	recvVar  string // receiver var name ("" if none / not a method)
-	recvType string // receiver base type ("" if not a method)
-	selfID   string // own node-id, excluded from its own refs
 	skip     map[*ast.Ident]bool
+	recvVar  string
+	recvType string
+	selfID   string
 }
 
 // refsOf returns, in first-appearance order, the package-level node-ids node
@@ -271,12 +271,21 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 				}
 			}
 			lines = append(lines, declLine{
-				nodeID:   nodeID,
-				sig:      funcSignature(fset, x),
-				startLn:  fset.Position(x.Pos()).Line,
-				endLn:    fset.Position(x.End()).Line,
-				uses:     usesOf(x, facts.importLocals),
-				refs:     refsOf(x, refCtx{facts, recvVar, recvType, nodeID, fieldNameKeys(x)}),
+				nodeID:  nodeID,
+				sig:     funcSignature(fset, x),
+				startLn: fset.Position(x.Pos()).Line,
+				endLn:   fset.Position(x.End()).Line,
+				uses:    usesOf(x, facts.importLocals),
+				refs: refsOf(
+					x,
+					refCtx{
+						facts:    facts,
+						skip:     fieldNameKeys(x),
+						recvVar:  recvVar,
+						recvType: recvType,
+						selfID:   nodeID,
+					},
+				),
 				exported: ast.IsExported(x.Name.Name),
 			})
 		case *ast.GenDecl:
@@ -292,12 +301,15 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 				case *ast.TypeSpec:
 					nodeID := ss.Name.Name
 					lines = append(lines, declLine{
-						nodeID:   nodeID,
-						sig:      typeSignature(fset, ss),
-						startLn:  fset.Position(ss.Pos()).Line,
-						endLn:    fset.Position(ss.End()).Line,
-						uses:     usesOf(ss, facts.importLocals),
-						refs:     refsOf(ss, refCtx{facts, "", "", nodeID, fieldNameKeys(ss)}),
+						nodeID:  nodeID,
+						sig:     typeSignature(fset, ss),
+						startLn: fset.Position(ss.Pos()).Line,
+						endLn:   fset.Position(ss.End()).Line,
+						uses:    usesOf(ss, facts.importLocals),
+						refs: refsOf(
+							ss,
+							refCtx{facts: facts, skip: fieldNameKeys(ss), selfID: nodeID},
+						),
 						exported: ast.IsExported(nodeID),
 					})
 				case *ast.ValueSpec:
@@ -313,7 +325,7 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 					for _, n := range ss.Names {
 						skip[n] = true
 					}
-					specRefs := refsOf(ss, refCtx{facts, "", "", "", skip})
+					specRefs := refsOf(ss, refCtx{facts: facts, skip: skip})
 					specUses := usesOf(ss, facts.importLocals)
 					start := fset.Position(ss.Pos()).Line
 					end := fset.Position(ss.End()).Line
@@ -355,8 +367,8 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 
 func header(fileName string, file *ast.File, fset *token.FileSet, lines []declLine) string {
 	exported := 0
-	for _, l := range lines {
-		if l.exported {
+	for i := range lines {
+		if lines[i].exported {
 			exported++
 		}
 	}
@@ -369,7 +381,8 @@ func header(fileName string, file *ast.File, fset *token.FileSet, lines []declLi
 func declarationsSection(fileName string, lines []declLine) string {
 	var b strings.Builder
 	b.WriteString("## Declarations\n")
-	for _, l := range lines {
+	for i := range lines {
+		l := &lines[i]
 		b.WriteString("\n")
 		b.WriteString(fileName)
 		b.WriteString(", ")
@@ -425,8 +438,15 @@ func constraintsSection(fset *token.FileSet, file *ast.File) string {
 		if !ok || fn.Recv != nil || fn.Name == nil || fn.Name.Name != "init" {
 			continue
 		}
-		entries = append(entries, fmt.Sprintf("init   init @%d,%d  runs in file+source order; moving reorders package init",
-			fset.Position(fn.Pos()).Line, fset.Position(fn.End()).Line))
+		// "init   init" is kind column + decl name, not a dupe word.
+		entries = append(
+			entries,
+			fmt.Sprintf(
+				"init   init @%d,%d  runs in file+source order; moving reorders package init", //nolint:dupword
+				fset.Position(fn.Pos()).Line,
+				fset.Position(fn.End()).Line,
+			),
+		)
 	}
 	// file-level build constraints (single-file mode: the whole file carries them).
 	for _, group := range file.Comments {
@@ -436,8 +456,14 @@ func constraintsSection(fset *token.FileSet, file *ast.File) string {
 		for _, c := range group.List {
 			text := strings.TrimSpace(c.Text)
 			if isBuildConstraintLine(text) {
-				entries = append(entries, fmt.Sprintf("build  %s @%d  whole file carries this constraint; any sink must carry it too",
-					text, fset.Position(c.Pos()).Line))
+				entries = append(
+					entries,
+					fmt.Sprintf(
+						"build  %s @%d  whole file carries this constraint; any sink must carry it too",
+						text,
+						fset.Position(c.Pos()).Line,
+					),
+				)
 			}
 		}
 	}
@@ -450,9 +476,9 @@ func constraintsSection(fset *token.FileSet, file *ast.File) string {
 func cyclesSection(lines []declLine) string {
 	nodes := make([]string, len(lines))
 	edges := make(map[string][]string, len(lines))
-	for i, l := range lines {
-		nodes[i] = l.nodeID
-		edges[l.nodeID] = l.refs
+	for i := range lines {
+		nodes[i] = lines[i].nodeID
+		edges[lines[i].nodeID] = lines[i].refs
 	}
 	comps := stronglyConnected(nodes, edges)
 	if len(comps) == 0 {

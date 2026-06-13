@@ -48,8 +48,8 @@ type PlanSplit struct {
 	Sink     string   `json:"sink"`
 	Regex    string   `json:"regex"`
 	Receiver string   `json:"receiver"`
-	Keys     []string `json:"keys"`
 	Header   string   `json:"header"`
+	Keys     []string `json:"keys"`
 }
 
 // decodePlan reads a JSON plan from r with strict decoding: unknown fields and
@@ -95,7 +95,8 @@ func (p Plan) validate() error {
 		case hasKeys && hasPattern:
 			return usageError(fmt.Errorf(
 				"plan entry %d (sink %s): keys is mutually exclusive with regex/receiver; use one selector form",
-				i+1, s.Sink,
+				i+1,
+				s.Sink,
 			))
 		case !hasKeys && !hasPattern:
 			return usageError(fmt.Errorf(
@@ -105,7 +106,9 @@ func (p Plan) validate() error {
 		}
 		if s.Regex != "" {
 			if _, err := regexp.Compile(s.Regex); err != nil {
-				return usageError(fmt.Errorf("plan entry %d (sink %s): invalid regex: %w", i+1, s.Sink, err))
+				return usageError(
+					fmt.Errorf("plan entry %d (sink %s): invalid regex: %w", i+1, s.Sink, err),
+				)
 			}
 		}
 		if hasKeys {
@@ -178,8 +181,8 @@ func (k parsedKey) canonical() string {
 // first '[' — a Go type/func identifier has no '[' before its type-parameter
 // list — so a plain name without brackets is returned unchanged.
 func stripTypeParams(ident string) string {
-	if i := strings.IndexByte(ident, '['); i >= 0 {
-		return strings.TrimSpace(ident[:i])
+	if before, _, ok := strings.Cut(ident, "["); ok {
+		return strings.TrimSpace(before)
 	}
 	return ident
 }
@@ -214,7 +217,11 @@ func parseKeys(keys []string) ([]parsedKey, error) {
 			if recv, method, ok := strings.Cut(k, "."); ok {
 				// Only the receiver carries type params (Box[T].Get); a Go
 				// method name never does.
-				pk.kind, pk.recv, pk.name = keyMethod, stripTypeParams(strings.TrimSpace(recv)), strings.TrimSpace(method)
+				pk.kind, pk.recv, pk.name = keyMethod, stripTypeParams(
+					strings.TrimSpace(recv),
+				), strings.TrimSpace(
+					method,
+				)
 			} else {
 				// A generic func key ("Make[T]") strips to the bare name
 				// declKeys emits.
@@ -323,7 +330,10 @@ func selectByKeys(file *ast.File, keys []string) ([]match, error) {
 		if len(unknown) == 1 {
 			return nil, fmt.Errorf("unknown key %s: no matching declaration in source", unknown[0])
 		}
-		return nil, fmt.Errorf("unknown keys: %s — no matching declaration in source", strings.Join(unknown, ", "))
+		return nil, fmt.Errorf(
+			"unknown keys: %s — no matching declaration in source",
+			strings.Join(unknown, ", "),
+		)
 	}
 	return out, nil
 }

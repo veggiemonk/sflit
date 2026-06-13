@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -458,19 +459,14 @@ func TestAnalyzeJSON_GoldenWriteGo(t *testing.T) {
 // diagnostics.
 func declKeySlice(decls []analyzeDecl) []string {
 	out := make([]string, len(decls))
-	for i, d := range decls {
-		out[i] = d.Key
+	for i := range decls {
+		out[i] = decls[i].Key
 	}
 	return out
 }
 
 func containsStr(slice []string, s string) bool {
-	for _, v := range slice {
-		if v == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(slice, s)
 }
 
 // TestRunCLI_Analyze drives the real CLI: the structural map prints to
@@ -513,7 +509,12 @@ func TestRunCLI_Analyze(t *testing.T) {
 
 	t.Run("missing file", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze", filepath.Join(dir, "nope.go")}, nil, &stdout, &stderr); code != 1 {
+		if code := RunCLI(
+			[]string{"-analyze", filepath.Join(dir, "nope.go")},
+			nil,
+			&stdout,
+			&stderr,
+		); code != 1 {
 			t.Fatalf("exit %d, want 1; stderr:\n%s", code, stderr.String())
 		}
 	})

@@ -155,8 +155,8 @@ func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func(), dryRun bo
 	var srcBytes []byte
 	if plan.Move {
 		var all []extraction
-		for _, e := range entries {
-			all = append(all, e.extracted...)
+		for i := range entries {
+			all = append(all, entries[i].extracted...)
 		}
 		combined := renderOp{Fset: fset, SrcFile: src, SrcPath: plan.Source, extracted: all, Move: true}
 		combined.applyMove()
@@ -179,7 +179,11 @@ func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func(), dryRun bo
 			snap:  entries[i].sinkSnap,
 			data:  b,
 			wrapRenameErr: func(rerr error) error {
-				return fmt.Errorf("rename sink %s (earlier sinks may already be committed): %w", sinkPath, rerr)
+				return fmt.Errorf(
+					"rename sink %s (earlier sinks may already be committed): %w",
+					sinkPath,
+					rerr,
+				)
 			},
 		})
 		splitResults[i] = PlanSplitResult{Sink: sinkPath, Matched: entries[i].keys}
@@ -276,7 +280,9 @@ func validatePlanSinks(plan Plan) error {
 			if same {
 				return usageError(fmt.Errorf(
 					"plan entries %d and %d target the same sink %s; use one entry per sink and combine their selections",
-					i+1, j+1, plan.Splits[i].Sink,
+					i+1,
+					j+1,
+					plan.Splits[i].Sink,
 				))
 			}
 		}
@@ -294,7 +300,11 @@ func validatePlanKeysDisjoint(entries []planEntry) error {
 			if prev, ok := owner[k]; ok {
 				return usageError(fmt.Errorf(
 					"plan entries %d (sink %s) and %d (sink %s) both select %s; selections must be disjoint",
-					prev+1, entries[prev].ps.Sink, i+1, entries[i].ps.Sink, k,
+					prev+1,
+					entries[prev].ps.Sink,
+					i+1,
+					entries[i].ps.Sink,
+					k,
 				))
 			}
 			owner[k] = i
@@ -407,7 +417,9 @@ func validatePlanStrandedRefs(src *ast.File, srcPath string, move bool, entries 
 func strandedReverseErr(srcPath string, keys, away []string) error {
 	return fmt.Errorf(
 		"cannot move out of %s: remaining declaration %s references %s, which moves to a different package; move them together or refactor first",
-		srcPath, joinKeys(keys), joinKeys(away),
+		srcPath,
+		joinKeys(keys),
+		joinKeys(away),
 	)
 }
 

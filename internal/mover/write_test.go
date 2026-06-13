@@ -17,7 +17,12 @@ func TestWritePair_BothSucceed(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
 	k := filepath.Join(dir, "b.go")
-	if err := newMoveCommit(fileSnapshot{path: s}, []byte("A"), fileSnapshot{path: k}, []byte("B")).run(); err != nil {
+	if err := newMoveCommit(
+		fileSnapshot{path: s},
+		[]byte("A"),
+		fileSnapshot{path: k},
+		[]byte("B"),
+	).run(); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Clean(s))
@@ -35,7 +40,12 @@ func TestWritePair_NewSink(t *testing.T) {
 	s := filepath.Join(dir, "a.go")
 	_ = os.WriteFile(s, []byte("old"), 0o600)
 	k := filepath.Join(dir, "new.go") // does not exist
-	if err := newMoveCommit(newFileSnapshot(s, []byte("old")), []byte("A"), fileSnapshot{path: k}, []byte("B")).run(); err != nil {
+	if err := newMoveCommit(
+		newFileSnapshot(s, []byte("old")),
+		[]byte("A"),
+		fileSnapshot{path: k},
+		[]byte("B"),
+	).run(); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(filepath.Clean(k))
@@ -212,7 +222,15 @@ func TestCommitConflict_SourceDeleted(t *testing.T) {
 	if err := os.Remove(s); err != nil {
 		t.Fatal(err)
 	}
-	if err := newMoveCommit(snap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved")).run(); !errors.Is(err, errConflict) {
+	if err := newMoveCommit(
+		snap,
+		[]byte("rendered"),
+		fileSnapshot{path: k},
+		[]byte("moved"),
+	).run(); !errors.Is(
+		err,
+		errConflict,
+	) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
 }
@@ -347,7 +365,15 @@ func TestCommitConflict_NoTempLitter(t *testing.T) {
 	if err := os.WriteFile(s, []byte("mutated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := newMoveCommit(snap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved")).run(); !errors.Is(err, errConflict) {
+	if err := newMoveCommit(
+		snap,
+		[]byte("rendered"),
+		fileSnapshot{path: k},
+		[]byte("moved"),
+	).run(); !errors.Is(
+		err,
+		errConflict,
+	) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
 	noTempLitter(t, dir)
@@ -376,7 +402,12 @@ func TestStaging_MkdirAllFailureRollsBackCreatedDirs(t *testing.T) {
 	// Single-entry commit: staging (MkdirAll) fails before verify, so the entry
 	// needs only its write target; the createdDir rollback is what's under test.
 	err := commit{entries: []commitEntry{
-		{label: "sink", snap: fileSnapshot{path: sink}, data: []byte("x"), wrapRenameErr: func(e error) error { return e }},
+		{
+			label:         "sink",
+			snap:          fileSnapshot{path: sink},
+			data:          []byte("x"),
+			wrapRenameErr: func(e error) error { return e },
+		},
 	}}.run()
 	if err == nil {
 		t.Skip("filesystem accepts 300-byte directory names; recipe does not apply")
@@ -637,7 +668,9 @@ func TestCheckInvariants_CaseAliasedNewTargets(t *testing.T) {
 func TestCheckInvariants_CaseAliasedVerifyOnlyOverlap(t *testing.T) {
 	dir := t.TempDir()
 	c := commit{
-		entries:    []commitEntry{{label: "sink", snap: fileSnapshot{path: filepath.Join(dir, "Out.go")}, data: []byte("A")}},
+		entries: []commitEntry{
+			{label: "sink", snap: fileSnapshot{path: filepath.Join(dir, "Out.go")}, data: []byte("A")},
+		},
 		verifyOnly: []fileSnapshot{{path: filepath.Join(dir, "out.go")}},
 	}
 	err := c.checkInvariants()

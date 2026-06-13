@@ -160,7 +160,11 @@ func toolSchemaJSON() []byte {
 					{"sink": "keys.go", "regex": "^key|^defaultKeyMap$"},
 					{"sink": "view.go", "receiver": "App", "regex": "^View$|^render"},
 					{"sink": "stream.go", "receiver": "StreamState"},
-					{"sink": "io.go", "keys": []string{"readConfig", "App.flush", "errClosed"}, "header": "io.go — config load + flush"},
+					{
+						"sink":   "io.go",
+						"keys":   []string{"readConfig", "App.flush", "errClosed"},
+						"header": "io.go — config load + flush",
+					},
 				},
 			},
 			"example_output": map[string]any{

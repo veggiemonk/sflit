@@ -22,13 +22,13 @@ import (
 // Field names and tags are the published contract; the orchestrator documents
 // them in help.go/schema.go.
 type analyzeJSON struct {
+	Receivers    map[string][]string `json:"receivers,omitempty"`
 	File         string              `json:"file"`
 	Package      string              `json:"package"`
-	Lines        int                 `json:"lines"`
 	Declarations []analyzeDecl       `json:"declarations"`
-	Receivers    map[string][]string `json:"receivers,omitempty"`
 	Constraints  []analyzeConstraint `json:"constraints,omitempty"`
 	Cycles       [][]string          `json:"cycles,omitempty"`
+	Lines        int                 `json:"lines"`
 }
 
 // analyzeDecl is one entry in the Declarations list.  Key is byte-identical
@@ -36,14 +36,14 @@ type analyzeJSON struct {
 // "type commitEntry", "var errConflict", "canonicalLockOrder").
 type analyzeDecl struct {
 	Key      string   `json:"key"`
-	Kind     string   `json:"kind"` // "func" | "method" | "type" | "var" | "const"
+	Kind     string   `json:"kind"`
 	Name     string   `json:"name"`
-	Receiver string   `json:"receiver,omitempty"` // set only for methods
+	Receiver string   `json:"receiver,omitempty"`
+	Refs     []string `json:"refs,omitempty"`
+	Uses     []string `json:"uses,omitempty"`
 	Start    int      `json:"start"`
 	End      int      `json:"end"`
 	Exported bool     `json:"exported"`
-	Refs     []string `json:"refs,omitempty"`
-	Uses     []string `json:"uses,omitempty"`
 }
 
 // analyzeConstraint is one entry in the Constraints list.  Kind is "iota",
@@ -51,10 +51,10 @@ type analyzeDecl struct {
 // carries the raw build-constraint directive for kind=="build".
 type analyzeConstraint struct {
 	Kind  string   `json:"kind"`
-	Names []string `json:"names,omitempty"` // iota: all names in the const block; init: ["init"]
-	Text  string   `json:"text,omitempty"`  // build: the //go:build line verbatim
+	Text  string   `json:"text,omitempty"`
+	Names []string `json:"names,omitempty"`
 	Start int      `json:"start"`
-	End   int      `json:"end,omitempty"` // omitted (zero) for single-line build constraints
+	End   int      `json:"end,omitempty"`
 }
 
 // analyzeTargetJSON is the JSON counterpart of analyzeTarget.  It shares the
@@ -137,8 +137,11 @@ func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) anal
 				Start:    fset.Position(x.Pos()).Line,
 				End:      fset.Position(x.End()).Line,
 				Exported: ast.IsExported(x.Name.Name),
-				Refs:     refsOf(x, refCtx{facts, recvVar, recvType, nodeID, fieldNameKeys(x)}),
-				Uses:     usesOf(x, facts.importLocals),
+				Refs: refsOf(x, refCtx{
+					facts: facts, skip: fieldNameKeys(x),
+					recvVar: recvVar, recvType: recvType, selfID: nodeID,
+				}),
+				Uses: usesOf(x, facts.importLocals),
 			})
 
 		case *ast.GenDecl:
@@ -156,8 +159,11 @@ func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) anal
 						Start:    fset.Position(ss.Pos()).Line,
 						End:      fset.Position(ss.End()).Line,
 						Exported: ast.IsExported(nodeID),
-						Refs:     refsOf(ss, refCtx{facts, "", "", nodeID, fieldNameKeys(ss)}),
-						Uses:     usesOf(ss, facts.importLocals),
+						Refs: refsOf(
+							ss,
+							refCtx{facts: facts, skip: fieldNameKeys(ss), selfID: nodeID},
+						),
+						Uses: usesOf(ss, facts.importLocals),
 					})
 				case *ast.ValueSpec:
 					kind := "var"
@@ -168,7 +174,7 @@ func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) anal
 					for _, n := range ss.Names {
 						skip[n] = true
 					}
-					specRefs := refsOf(ss, refCtx{facts, "", "", "", skip})
+					specRefs := refsOf(ss, refCtx{facts: facts, skip: skip})
 					specUses := usesOf(ss, facts.importLocals)
 					start := fset.Position(ss.Pos()).Line
 					end := fset.Position(ss.End()).Line
@@ -297,8 +303,9 @@ func buildCyclesJSON(decls []analyzeDecl) [][]string {
 	nodes := make([]string, len(decls))
 	keyForNode := make(map[string]string, len(decls))
 	edges := make(map[string][]string, len(decls))
-	for i, d := range decls {
-		nid := nodeIDForDecl(d)
+	for i := range decls {
+		d := &decls[i]
+		nid := nodeIDForDecl(*d)
 		nodes[i] = nid
 		keyForNode[nid] = d.Key
 		edges[nid] = d.Refs // refs already use nodeID form
