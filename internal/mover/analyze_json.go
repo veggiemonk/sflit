@@ -14,7 +14,6 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -90,126 +89,36 @@ func analyzeFileJSON(path string) (string, error) {
 	return string(b), nil
 }
 
-// buildAnalyzeJSON assembles the analyzeJSON struct from the parsed AST.
-// It follows the same traversal order as renderAnalysis so declarations are
-// in source order and receivers/constraints/cycles are derived identically.
+// buildAnalyzeJSON assembles the analyzeJSON struct by projecting the shared
+// declFacts (collectDeclFacts) into the published JSON contract. Sharing the
+// walk with renderAnalysis is what guarantees the Markdown and JSON facts
+// stay identical (ADR-0003 Amendment 1).
 func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) analyzeJSON {
 	facts := collectFacts(file)
+	df := collectDeclFacts(fset, file, facts)
 
-	var decls []analyzeDecl
-	var recvOrder []string
-	methodsByRecv := make(map[string][]string)
-	seenMethod := make(map[string]map[string]bool)
-	addMethod := func(recv, name string) {
-		if seenMethod[recv] == nil {
-			seenMethod[recv] = make(map[string]bool)
-			recvOrder = append(recvOrder, recv)
-		}
-		if !seenMethod[recv][name] {
-			seenMethod[recv][name] = true
-			methodsByRecv[recv] = append(methodsByRecv[recv], name)
-		}
-	}
-
-	for _, d := range file.Decls {
-		switch x := d.(type) {
-		case *ast.FuncDecl:
-			recvType, recvVar, nodeID := "", "", x.Name.Name
-			if x.Recv != nil && len(x.Recv.List) > 0 {
-				recvType = receiverBaseName(x.Recv.List[0].Type)
-				if len(x.Recv.List[0].Names) > 0 {
-					recvVar = x.Recv.List[0].Names[0].Name
-				}
-				nodeID = recvType + "." + x.Name.Name
-				if recvType != "" {
-					addMethod(recvType, x.Name.Name)
-				}
-			}
-			kind := "func"
-			if x.Recv != nil {
-				kind = "method"
-			}
-			decls = append(decls, analyzeDecl{
-				Key:      nodeID, // plain func key == name; method key == Recv.Method
-				Kind:     kind,
-				Name:     x.Name.Name,
-				Receiver: recvType,
-				Start:    fset.Position(x.Pos()).Line,
-				End:      fset.Position(x.End()).Line,
-				Exported: ast.IsExported(x.Name.Name),
-				Refs: refsOf(x, refCtx{
-					facts: facts, skip: fieldNameKeys(x),
-					recvVar: recvVar, recvType: recvType, selfID: nodeID,
-				}),
-				Uses: usesOf(x, facts.importLocals),
-			})
-
-		case *ast.GenDecl:
-			if x.Tok == token.IMPORT {
-				continue
-			}
-			for _, s := range x.Specs {
-				switch ss := s.(type) {
-				case *ast.TypeSpec:
-					nodeID := ss.Name.Name
-					decls = append(decls, analyzeDecl{
-						Key:      "type " + nodeID,
-						Kind:     "type",
-						Name:     nodeID,
-						Start:    fset.Position(ss.Pos()).Line,
-						End:      fset.Position(ss.End()).Line,
-						Exported: ast.IsExported(nodeID),
-						Refs: refsOf(
-							ss,
-							refCtx{facts: facts, skip: fieldNameKeys(ss), selfID: nodeID},
-						),
-						Uses: usesOf(ss, facts.importLocals),
-					})
-				case *ast.ValueSpec:
-					kind := "var"
-					if x.Tok == token.CONST {
-						kind = "const"
-					}
-					skip := fieldNameKeys(ss)
-					for _, n := range ss.Names {
-						skip[n] = true
-					}
-					specRefs := refsOf(ss, refCtx{facts: facts, skip: skip})
-					specUses := usesOf(ss, facts.importLocals)
-					start := fset.Position(ss.Pos()).Line
-					end := fset.Position(ss.End()).Line
-					for _, n := range ss.Names {
-						if n.Name == "_" {
-							continue
-						}
-						decls = append(decls, analyzeDecl{
-							Key:      kind + " " + n.Name,
-							Kind:     kind,
-							Name:     n.Name,
-							Start:    start,
-							End:      end,
-							Exported: ast.IsExported(n.Name),
-							Refs:     filterOut(specRefs, n.Name),
-							Uses:     specUses,
-						})
-					}
-				}
-			}
+	decls := make([]analyzeDecl, len(df.decls))
+	for i := range df.decls {
+		f := &df.decls[i]
+		decls[i] = analyzeDecl{
+			Key:      f.key(),
+			Kind:     f.kind,
+			Name:     f.name,
+			Receiver: f.recvType,
+			Refs:     f.refs,
+			Uses:     f.uses,
+			Start:    f.startLn,
+			End:      f.endLn,
+			Exported: f.exported,
 		}
 	}
 
-	// Build receivers map (sorted keys for determinism).
+	// encoding/json marshals map keys in sorted order, so the receivers map is
+	// already deterministic without a pre-sort; method names within each
+	// receiver keep their source-order appends.
 	var receiversMap map[string][]string
-	if len(recvOrder) > 0 {
-		receiversMap = make(map[string][]string, len(recvOrder))
-		// recvOrder already gives insertion order (source order); sort the map
-		// keys alphabetically so JSON output is deterministic across runs.
-		sortedRecvs := make([]string, len(recvOrder))
-		copy(sortedRecvs, recvOrder)
-		sort.Strings(sortedRecvs)
-		for _, r := range sortedRecvs {
-			receiversMap[r] = methodsByRecv[r]
-		}
+	if len(df.methodsByRecv) > 0 {
+		receiversMap = df.methodsByRecv
 	}
 
 	return analyzeJSON{
@@ -218,15 +127,17 @@ func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) anal
 		Lines:        fset.File(file.Pos()).LineCount(),
 		Declarations: decls,
 		Receivers:    receiversMap,
-		Constraints:  buildConstraintsJSON(fset, file),
-		Cycles:       buildCyclesJSON(decls),
+		Constraints:  collectConstraints(fset, file),
+		Cycles:       buildCyclesJSON(df.decls),
 	}
 }
 
-// buildConstraintsJSON extracts move-blocking constraints in the same order
-// as constraintsSection: iota blocks first, then init functions, then
-// file-level build constraints.
-func buildConstraintsJSON(fset *token.FileSet, file *ast.File) []analyzeConstraint {
+// collectConstraints extracts move-blocking constraints in source-category
+// order — iota blocks first, then init functions, then file-level build
+// constraints. It is the single constraint walk both renderers project from:
+// buildAnalyzeJSON returns the slice verbatim, constraintsSection formats it
+// into the Markdown list, so neither can drift from the other.
+func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint {
 	var out []analyzeConstraint
 
 	// iota const blocks.
@@ -277,38 +188,20 @@ func buildConstraintsJSON(fset *token.FileSet, file *ast.File) []analyzeConstrai
 	return out
 }
 
-// nodeIDForDecl returns the nodeID form used in the refs graph — the same
-// string that refsOf emits as a reference target.  For funcs/methods the
-// nodeID equals the key; for type/var/const the key carries a keyword prefix
-// that refs do not, so we strip it back to the bare name.
-func nodeIDForDecl(d analyzeDecl) string {
-	switch d.Kind {
-	case "type":
-		return strings.TrimPrefix(d.Key, "type ")
-	case "var":
-		return strings.TrimPrefix(d.Key, "var ")
-	case "const":
-		return strings.TrimPrefix(d.Key, "const ")
-	default:
-		return d.Key // "func" and "method" keys already equal the nodeID
-	}
-}
-
 // buildCyclesJSON converts the cycles section to [][]string using the same
-// stronglyConnected pass as cyclesSection.  The graph is built on nodeIDs
-// (the form refs emit) so edges resolve correctly; the resulting component
-// members are then mapped back to their declKey strings for the output.
-func buildCyclesJSON(decls []analyzeDecl) [][]string {
+// stronglyConnected pass as cyclesSection.  The graph is built on the facts'
+// nodeIDs (the form refs emit) so edges resolve correctly; the resulting
+// component members are then mapped back to their declKey strings for output.
+func buildCyclesJSON(decls []declFact) [][]string {
 	// nodeID → declKey, and nodeID list in source order.
 	nodes := make([]string, len(decls))
 	keyForNode := make(map[string]string, len(decls))
 	edges := make(map[string][]string, len(decls))
 	for i := range decls {
 		d := &decls[i]
-		nid := nodeIDForDecl(*d)
-		nodes[i] = nid
-		keyForNode[nid] = d.Key
-		edges[nid] = d.Refs // refs already use nodeID form
+		nodes[i] = d.nodeID
+		keyForNode[d.nodeID] = d.key()
+		edges[d.nodeID] = d.refs // refs already use nodeID form
 	}
 	comps := stronglyConnected(nodes, edges)
 	// Translate nodeIDs back to declKeys for the published output.

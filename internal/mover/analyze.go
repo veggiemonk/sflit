@@ -93,13 +93,21 @@ func analyzeFile(path string) (string, error) {
 	return renderAnalysis(fset, filepath.Base(path), file), nil
 }
 
-// declLine is one rendered declaration: one per func/method, one per type
-// spec, and one per declared name of a value spec (so the line set is 1:1
-// with the declKeys/selector vocabulary). nodeID is the collision-key form
-// (bare name, or Recv.Method for methods) used as the refs/cycle node
-// identity; sig is the displayed signature.
-type declLine struct {
+// declFact is the single neutral declaration record both -analyze renderers
+// project from: one per func/method, one per type spec, and one per declared
+// name of a value spec (so the fact set is 1:1 with the declKeys/selector
+// vocabulary). It carries the union of what the Markdown map and the JSON
+// builder each need, so neither re-walks file.Decls and the two cannot drift
+// in their facts (ADR-0003 Amendment 1). nodeID is the collision-key form
+// (bare name, or Recv.Method for methods) and is the load-bearing join key:
+// it is the refs/cycle node identity and round-trips to the -plan/-move
+// selector. sig is the Markdown-only displayed signature; iotaGroup is the
+// Markdown-only const-block grouping (JSON surfaces iota under Constraints).
+type declFact struct {
 	nodeID    string
+	kind      string // "func", "method", "type", "var", or "const"
+	name      string
+	recvType  string // receiver base type for methods, "" otherwise
 	sig       string
 	uses      []string
 	refs      []string
@@ -107,6 +115,28 @@ type declLine struct {
 	startLn   int
 	endLn     int
 	exported  bool
+}
+
+// key returns the declKey / -plan selector string for this fact. Funcs and
+// methods key on the bare nodeID; type/var/const carry their keyword prefix
+// (the form the published JSON contract and the selector vocabulary use).
+func (f *declFact) key() string {
+	switch f.kind {
+	case "type", "var", "const":
+		return f.kind + " " + f.name
+	default:
+		return f.nodeID
+	}
+}
+
+// declFacts is the output of the shared declaration walk: the source-order
+// fact slice plus the receiver bookkeeping (recvOrder preserves first-
+// appearance order for the Markdown Receivers section; methodsByRecv maps a
+// receiver type to its methods in source order, used by both renderers).
+type declFacts struct {
+	methodsByRecv map[string][]string
+	decls         []declFact
+	recvOrder     []string
 }
 
 // fileFacts holds the per-file lookups refsOf and usesOf resolve against.
@@ -237,11 +267,15 @@ func usesOf(node ast.Node, importLocals map[string]bool) []string {
 	return out
 }
 
-// renderAnalysis assembles the full Markdown map for one file.
-func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string {
-	facts := collectFacts(file)
-
-	var lines []declLine
+// collectDeclFacts is the single declaration walk both renderers share. It
+// traverses file.Decls in source order — emitting one declFact per
+// func/method, type spec, and declared value name — and threads the receiver
+// bookkeeping the Receivers section needs. renderAnalysis projects the facts
+// to Markdown; buildAnalyzeJSON projects them to the JSON contract. Keeping
+// this the only walk is what makes ADR-0003 Amendment 1 ("the two outputs
+// cannot drift in their facts") an invariant rather than a copy-paste promise.
+func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) declFacts {
+	var decls []declFact
 	var recvOrder []string
 	methodsByRecv := make(map[string][]string)
 	seenMethod := make(map[string]map[string]bool)
@@ -260,7 +294,9 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 		switch x := d.(type) {
 		case *ast.FuncDecl:
 			recvType, recvVar, nodeID := "", "", x.Name.Name
+			kind := "func"
 			if x.Recv != nil && len(x.Recv.List) > 0 {
+				kind = "method"
 				recvType = receiverBaseName(x.Recv.List[0].Type)
 				if len(x.Recv.List[0].Names) > 0 {
 					recvVar = x.Recv.List[0].Names[0].Name
@@ -270,12 +306,15 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 					addMethod(recvType, x.Name.Name)
 				}
 			}
-			lines = append(lines, declLine{
-				nodeID:  nodeID,
-				sig:     funcSignature(fset, x),
-				startLn: fset.Position(x.Pos()).Line,
-				endLn:   fset.Position(x.End()).Line,
-				uses:    usesOf(x, facts.importLocals),
+			decls = append(decls, declFact{
+				nodeID:   nodeID,
+				kind:     kind,
+				name:     x.Name.Name,
+				recvType: recvType,
+				sig:      funcSignature(fset, x),
+				startLn:  fset.Position(x.Pos()).Line,
+				endLn:    fset.Position(x.End()).Line,
+				uses:     usesOf(x, facts.importLocals),
 				refs: refsOf(
 					x,
 					refCtx{
@@ -300,8 +339,10 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 				switch ss := s.(type) {
 				case *ast.TypeSpec:
 					nodeID := ss.Name.Name
-					lines = append(lines, declLine{
+					decls = append(decls, declFact{
 						nodeID:  nodeID,
+						kind:    "type",
+						name:    nodeID,
 						sig:     typeSignature(fset, ss),
 						startLn: fset.Position(ss.Pos()).Line,
 						endLn:   fset.Position(ss.End()).Line,
@@ -314,13 +355,17 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 					})
 				case *ast.ValueSpec:
 					// refs/uses are spec-level (values may be shared); each
-					// declared name gets its own line so the line set matches
+					// declared name gets its own fact so the fact set matches
 					// the declKeys vocabulary, with self filtered per name.
 					// The spec's own defining-name idents resolve (via Obj) to
 					// this spec in topLevel, so they must be skipped — else a
 					// sibling name (`var a, b`) reads as a phantom ref and
 					// fabricates an a↔b cycle. A genuine sibling use (`var b =
 					// a`) lives in Values, not Names, and is still resolved.
+					kind := "var"
+					if x.Tok == token.CONST {
+						kind = "const"
+					}
 					skip := fieldNameKeys(ss)
 					for _, n := range ss.Names {
 						skip[n] = true
@@ -333,8 +378,10 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 						if n.Name == "_" {
 							continue
 						}
-						lines = append(lines, declLine{
+						decls = append(decls, declFact{
 							nodeID:    n.Name,
+							kind:      kind,
+							name:      n.Name,
 							sig:       valueSignature(fset, x.Tok, n.Name, ss.Type),
 							startLn:   start,
 							endLn:     end,
@@ -349,15 +396,27 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 		}
 	}
 
+	return declFacts{decls: decls, recvOrder: recvOrder, methodsByRecv: methodsByRecv}
+}
+
+// renderAnalysis assembles the full Markdown map for one file by projecting
+// the shared declFacts to text.
+func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string {
+	facts := collectFacts(file)
+	df := collectDeclFacts(fset, file, facts)
+
 	var b strings.Builder
-	sections := []string{header(fileName, file, fset, lines), declarationsSection(fileName, lines)}
-	if s := receiversSection(recvOrder, methodsByRecv); s != "" {
+	sections := []string{
+		header(fileName, file, fset, df.decls),
+		declarationsSection(fileName, df.decls),
+	}
+	if s := receiversSection(df.recvOrder, df.methodsByRecv); s != "" {
 		sections = append(sections, s)
 	}
-	if s := constraintsSection(fset, file); s != "" {
+	if s := constraintsSection(collectConstraints(fset, file)); s != "" {
 		sections = append(sections, s)
 	}
-	if s := cyclesSection(lines); s != "" {
+	if s := cyclesSection(df.decls); s != "" {
 		sections = append(sections, s)
 	}
 	b.WriteString(strings.Join(sections, "\n\n"))
@@ -365,7 +424,7 @@ func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string
 	return b.String()
 }
 
-func header(fileName string, file *ast.File, fset *token.FileSet, lines []declLine) string {
+func header(fileName string, file *ast.File, fset *token.FileSet, lines []declFact) string {
 	exported := 0
 	for i := range lines {
 		if lines[i].exported {
@@ -378,7 +437,7 @@ func header(fileName string, file *ast.File, fset *token.FileSet, lines []declLi
 		fileName, file.Name.Name, nLines, total, exported, total-exported)
 }
 
-func declarationsSection(fileName string, lines []declLine) string {
+func declarationsSection(fileName string, lines []declFact) string {
 	var b strings.Builder
 	b.WriteString("## Declarations\n")
 	for i := range lines {
@@ -420,51 +479,32 @@ func receiversSection(recvOrder []string, methodsByRecv map[string][]string) str
 	return b.String()
 }
 
-func constraintsSection(fset *token.FileSet, file *ast.File) string {
+// constraintsSection projects the shared []analyzeConstraint (collected once
+// by collectConstraints) into the Markdown move-blocking list. The neutral
+// fact slice is the same one buildAnalyzeJSON emits as JSON, so the two cannot
+// disagree on which constraints exist.
+func constraintsSection(cs []analyzeConstraint) string {
 	var entries []string
-	// iota const blocks.
-	for _, d := range file.Decls {
-		gd, ok := d.(*ast.GenDecl)
-		if !ok || gd.Tok == token.IMPORT || !isIotaConstBlock(gd) {
-			continue
-		}
-		names := strings.Join(genDeclValueNames(gd), ",")
-		entries = append(entries, fmt.Sprintf("iota   %s @%d,%d  splitting the const block changes iota values",
-			names, fset.Position(gd.Pos()).Line, fset.Position(gd.End()).Line))
-	}
-	// init functions.
-	for _, d := range file.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Name == nil || fn.Name.Name != "init" {
-			continue
-		}
-		// "init   init" is kind column + decl name, not a dupe word.
-		entries = append(
-			entries,
-			fmt.Sprintf(
+	for i := range cs {
+		c := &cs[i]
+		switch c.Kind {
+		case "iota":
+			entries = append(entries, fmt.Sprintf(
+				"iota   %s @%d,%d  splitting the const block changes iota values",
+				strings.Join(c.Names, ","), c.Start, c.End,
+			))
+		case "init":
+			// "init   init" is kind column + decl name, not a dupe word.
+			entries = append(entries, fmt.Sprintf(
 				"init   init @%d,%d  runs in file+source order; moving reorders package init", //nolint:dupword
-				fset.Position(fn.Pos()).Line,
-				fset.Position(fn.End()).Line,
-			),
-		)
-	}
-	// file-level build constraints (single-file mode: the whole file carries them).
-	for _, group := range file.Comments {
-		if group.Pos() > file.Package {
-			break
-		}
-		for _, c := range group.List {
-			text := strings.TrimSpace(c.Text)
-			if isBuildConstraintLine(text) {
-				entries = append(
-					entries,
-					fmt.Sprintf(
-						"build  %s @%d  whole file carries this constraint; any sink must carry it too",
-						text,
-						fset.Position(c.Pos()).Line,
-					),
-				)
-			}
+				c.Start,
+				c.End,
+			))
+		case "build":
+			entries = append(entries, fmt.Sprintf(
+				"build  %s @%d  whole file carries this constraint; any sink must carry it too",
+				c.Text, c.Start,
+			))
 		}
 	}
 	if len(entries) == 0 {
@@ -473,7 +513,7 @@ func constraintsSection(fset *token.FileSet, file *ast.File) string {
 	return "## Constraints\n\n" + strings.Join(entries, "\n")
 }
 
-func cyclesSection(lines []declLine) string {
+func cyclesSection(lines []declFact) string {
 	nodes := make([]string, len(lines))
 	edges := make(map[string][]string, len(lines))
 	for i := range lines {
