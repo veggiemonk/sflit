@@ -4,7 +4,27 @@ Date: 2026-06-13
 
 ## Status
 
-Proposed. Builds on ADR-0001 (Option E there, deferred to this ADR). The
+Accepted — implemented 2026-06-13 (`sflit -plan`, `internal/mover/plan.go`,
+`planrun.go`; commit atom generalised in `write.go`). Two refinements landed
+beyond the design below; both are noted inline where relevant:
+
+1. **Stranded refs are checked cross-entry, not per-entry.** §"Static
+   disjointness validation" step 6 said to reuse the single-shot
+   `validateRenderOp` (including its stranded check) per entry. That check
+   treats a declaration moving to a *sibling* sink as "staying behind" and
+   would falsely reject the central case of splitting one file into several
+   files of one *new* package. The implementation instead runs the structural
+   half of `validateRenderOp` per entry and replaces the stranded half with
+   one cross-entry pass (`validatePlanStrandedRefs`): a reference X→Y is
+   stranded iff X and Y land in different destination directories. This is
+   strictly more correct (same-package sinks never strand; same-directory
+   splits map to the source dir and never strand), and it closes TODO.md's
+   "consumer fork in `travelSet`" gap by reusing `classifyTravel` to build the
+   destination model.
+2. **The ADR-0001 lock revisit trigger is answered: keep N ordered locks.**
+   See §Consequences.
+
+Builds on ADR-0001 (Option E there, deferred to this ADR). The
 commit-atom fold this depended on ("Make written-implies-locked+verified
 structural in the commit atom") is **done** (2026-06-13): `commit` now holds a
 single `entries []commitEntry` list, each entry carrying its own pre-image
@@ -318,7 +338,20 @@ Harder / costs:
   stays deadlock-free by canonical ordering, but ADR-0001's revisit trigger
   ("multi-file operations… re-examine whether a single per-directory lock is
   simpler than N ordered locks") activates with this feature — it should be
-  answered during implementation, not after.
+  answered during implementation, not after. **Answered (2026-06-13): keep N
+  ordered locks.** `canonicalLockOrder`'s folded-key total order made the N+1
+  generalisation a no-op (the same sort, more paths), with no new deadlock
+  surface — a plan's sinks are sorted into the one global order alongside any
+  concurrent single-shot run's two files, so the two shapes interleave safely
+  exactly as ADR-0001 designed. A per-directory lock would be *coarser* (it
+  would serialise unrelated sinks that happen to share a directory) and would
+  need its own multi-directory ordering rule for cross-directory plans —
+  strictly more complexity for no correctness gain at sflit's file counts. The
+  implementation additionally made the two latent N+1 hazards structural
+  (`commit.checkInvariants`: duplicate written paths and verify-only/written
+  overlap are rejected before staging), so the larger lock set cannot silently
+  clobber. Revisit only if lock-count limits or slow acquire under sustained
+  contention appear — neither does at current sizes.
 - Retry amplification: the optimistic transaction now spans N+1 pre-images,
   so the conflict surface (and the cost of each retry — full N-sink
   re-render) grows with plan size. At sflit file sizes this is still

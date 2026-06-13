@@ -65,6 +65,46 @@ func (c commit) lockSnaps() []fileSnapshot {
 	return snaps
 }
 
+// checkInvariants rejects the two N+1-generalisation hazards the 2-file
+// constructors made unreachable but a caller-supplied N+1 entry list can hit
+// (TODO.md "N+1 generalization gaps"). It makes them structural so EVERY
+// commit caller is protected, not only the plan validator:
+//
+//   - duplicate written-entry paths: lockAll dedups paths but the rename loop
+//     does not, so two entries for one file lock once and rename twice — the
+//     second silently clobbering the first;
+//   - a verifyOnly path that is also a written entry: the source in copy mode
+//     must never become a written entry (it would create a source sidecar and
+//     break the lock-free-source invariant, ADR-0001 Amendment 2).
+//
+// Paths are compared by cleaned absolute spelling. This is a programming-error
+// guard (not a concurrency conflict), so it returns a plain error; plan-level
+// disjointness validation reports the same family of mistakes earlier with
+// entry attribution and alias-aware (os.SameFile) comparison.
+func (c commit) checkInvariants() error {
+	abs := func(p string) string {
+		a, err := filepath.Abs(filepath.Clean(p))
+		if err != nil {
+			return filepath.Clean(p)
+		}
+		return a
+	}
+	written := make(map[string]string, len(c.entries))
+	for _, e := range c.entries {
+		key := abs(e.snap.path)
+		if prev, ok := written[key]; ok {
+			return fmt.Errorf("commit has duplicate write targets %q and %q for one file", prev, e.snap.path)
+		}
+		written[key] = e.snap.path
+	}
+	for _, s := range c.verifyOnly {
+		if prev, ok := written[abs(s.path)]; ok {
+			return fmt.Errorf("commit verify-only path %q overlaps written entry %q", s.path, prev)
+		}
+	}
+	return nil
+}
+
 // lockAll acquires the sidecar lock of every snapshot path in sorted order
 // and returns one release for all of them. The order must agree across
 // processes regardless of how each spelled the paths (cwd-relative vs
@@ -229,6 +269,9 @@ type commitEntry struct {
 // newCopyCommit are the constructors that pin the entry order and error
 // strings; the window logic lives here exactly once.
 func (c commit) run() error {
+	if err := c.checkInvariants(); err != nil {
+		return err
+	}
 	entries := c.entries
 	type staged struct {
 		tmp        string

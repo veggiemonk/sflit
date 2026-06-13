@@ -103,6 +103,10 @@
         "description": "Delete matched declarations from source after writing sink. Required when sink is in the same directory as source: copying there would duplicate declarations.",
         "type": "boolean"
       },
+      "plan": {
+        "description": "Path to a JSON batch plan (or - to read it from stdin). Applies N splits from one source in a single atomic N+1-file commit. Mutually exclusive with -source/-sink/-regex/-receiver/-move (the plan carries them). See the top-level \"plan\" key for the format.",
+        "type": "string"
+      },
       "receiver": {
         "description": "Receiver type name. Alone: selects the type declaration if present plus every method (copy by default; move with -move). With -regex: restricts to methods of that type matching the regex.",
         "type": "string"
@@ -130,6 +134,71 @@
       "sink"
     ],
     "type": "object"
+  },
+  "plan": {
+    "command": "sflit -plan \u003cfile.json\u003e   (or: sflit -plan -   to read the plan from stdin)",
+    "description": "Batch mode (ADR-0002): apply N splits from ONE source in a single process and commit every sink plus the rewritten source as one atomic N+1-file write. Collapses an orchestrator's whole decomposition to one tool round trip instead of N. All selections are validated disjoint BEFORE anything is written; a half-applied split cannot exist on disk. Runtime knobs stay flags: -retries/-json/-debug describe the run, not the plan, and -plan is mutually exclusive with -source/-sink/-regex/-receiver/-move.",
+    "disjointness": "Every selected declaration must belong to exactly one entry, every sink must be unique, and no sink may be the source. Overlaps, duplicate sinks, and sink==source are reported as a single structured usage error (exit 2) before any write. Each per-entry validation error (no match, collision, package/build-constraint mismatch, cross-package stranded reference) is attributed as 'plan entry N (sink \u003cpath\u003e): \u003cmessage\u003e'.",
+    "example_output": {
+      "attempts": 1,
+      "declarations_remaining": 9,
+      "move": true,
+      "source": "app.go",
+      "splits": [
+        {
+          "matched": [
+            "keyMap",
+            "defaultKeyMap"
+          ],
+          "sink": "keys.go"
+        },
+        {
+          "matched": [
+            "App.View",
+            "App.renderHeader"
+          ],
+          "sink": "view.go"
+        }
+      ]
+    },
+    "example_plan": {
+      "move": true,
+      "source": "app.go",
+      "splits": [
+        {
+          "regex": "^key|^defaultKeyMap$",
+          "sink": "keys.go"
+        },
+        {
+          "receiver": "App",
+          "regex": "^View$|^render",
+          "sink": "view.go"
+        },
+        {
+          "receiver": "StreamState",
+          "sink": "stream.go"
+        },
+        {
+          "keys": [
+            "readConfig",
+            "App.flush",
+            "errClosed"
+          ],
+          "sink": "io.go"
+        }
+      ]
+    },
+    "format": {
+      "move": "plan-level move flag (bool, default false); copy and move cannot be mixed within one plan",
+      "source": "single source Go file (string, required)",
+      "splits": "ordered array of entries; each is {sink, \u003cselector\u003e} where \u003cselector\u003e is EXACTLY ONE of: regex (name pattern), receiver (type, optionally narrowed with regex), or keys (explicit declKeys list). keys is mutually exclusive with regex/receiver."
+    },
+    "selectors": {
+      "keys": "An explicit list of declKeys exactly as analyze emits them (Foo, T.Foo, type T, var X, const X). The round-trip selector: name the exact declarations analyze showed, no regex to mis-anchor. A key matching no declaration is a sharp 'unknown key' error.",
+      "receiver": "Same as -receiver: a type and its methods; add regex to restrict to matching methods.",
+      "regex": "Same as -regex: name pattern over all top-level decls, grouped blocks narrowed."
+    },
+    "strict_decoding": "Unknown fields and trailing data are usage errors (exit 2). There is no version field — an old binary rejects a newer plan loudly via the strict decoder, and this schema is the source of truth."
   },
   "selection_rules": [
     {

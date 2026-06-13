@@ -209,7 +209,7 @@ func TestAnalyze_MultiNameValueSpecNoPhantomRefs(t *testing.T) {
 			t.Errorf("expected b→a ref, got:\n%s", out2)
 		}
 	}
-	for _, line := range strings.Split(out2, "\n") {
+	for line := range strings.SplitSeq(out2, "\n") {
 		if strings.HasPrefix(line, "m.go, var a ") && strings.Contains(line, "refs:b") {
 			t.Errorf("a must not reference sibling b: %s", line)
 		}

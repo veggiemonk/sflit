@@ -43,6 +43,7 @@
 package mover
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -51,6 +52,8 @@ import (
 	"go/token"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 
 	"github.com/veggiemonk/sflit/internal/version"
 )
@@ -178,7 +181,7 @@ func countNonImportDecls(decls []ast.Decl) int {
 // cliFlagSet builds sflit's flag set, bound to cfg and the CLI-only output
 // toggles. extraction from RunCLI so the drift tests can cross-check the
 // tool schema against the real flags instead of a copy of them.
-func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool) *flag.FlagSet {
+func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool, planPath *string) *flag.FlagSet {
 	fs := flag.NewFlagSet("sflit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { printHelp(stderr) }
@@ -186,6 +189,7 @@ func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool) *flag.Fl
 	fs.StringVar(&cfg.Sink, "sink", "", "sink Go file")
 	fs.StringVar(&cfg.Regex, "regex", "", "name regex")
 	fs.StringVar(&cfg.Receiver, "receiver", "", "receiver type name")
+	fs.StringVar(planPath, "plan", "", "JSON batch plan file (or - for stdin); mutually exclusive with the single-shot flags")
 	fs.BoolVar(&cfg.Move, "move", false, "delete matched decls from source")
 	fs.IntVar(
 		&cfg.Retries,
@@ -200,7 +204,7 @@ func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool) *flag.Fl
 
 // RunCLI is the entry point used by main.go and by the testscript harness.
 // It parses args from scratch (not via the global flag set).
-func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int {
+func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
 	// Handle help before flag parsing.
 	if len(args) == 0 {
 		printHelp(stderr)
@@ -245,7 +249,8 @@ func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int 
 	var cfg Config
 	var jsonOutput bool
 	var debug bool
-	fs := cliFlagSet(stderr, &cfg, &jsonOutput, &debug)
+	var planPath string
+	fs := cliFlagSet(stderr, &cfg, &jsonOutput, &debug, &planPath)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -260,10 +265,101 @@ func RunCLI(args []string, _ io.Reader, stdout io.Writer, stderr io.Writer) int 
 		)
 		return 2
 	}
+	var logger *slog.Logger
 	if debug {
-		cfg.Logger = slog.New(slog.NewTextHandler(stderr, nil))
+		logger = slog.New(slog.NewTextHandler(stderr, nil))
+		cfg.Logger = logger
 	}
+
+	// Batch (plan) mode is dispatched here, after parsing, because -plan is a
+	// normal flag (it reads a file/stdin, unlike -analyze). It is mutually
+	// exclusive with the single-shot selection flags: a plan carries its own
+	// source/sink/selectors, so mixing the two is a usage error (exit 2).
+	if planSet(fs) {
+		if conflict := planFlagConflict(fs); conflict != "" {
+			_, _ = fmt.Fprintf(stderr, "sflit: -plan cannot be combined with -%s; the plan carries source, sinks, and selectors\n", conflict)
+			return 2
+		}
+		return runPlanCLI(planPath, cfg.Retries, logger, stdin, stdout, stderr, jsonOutput)
+	}
+
 	res, err := Run(cfg)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "sflit:", err)
+		var usageErr UsageError
+		if errors.As(err, &usageErr) {
+			return 2
+		}
+		return 1
+	}
+	if jsonOutput {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+	}
+	return 0
+}
+
+// planSet reports whether -plan was passed (a non-empty default would make a
+// value check ambiguous, so the set-ness is read from fs.Visit).
+func planSet(fs *flag.FlagSet) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "plan" {
+			set = true
+		}
+	})
+	return set
+}
+
+// planFlagConflict returns the name of the first single-shot flag that was
+// passed alongside -plan, or "" if none. fs.Visit walks set flags in
+// lexicographic order, so the reported conflict is deterministic.
+func planFlagConflict(fs *flag.FlagSet) string {
+	conflict := ""
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "source", "sink", "regex", "receiver", "move":
+			if conflict == "" {
+				conflict = f.Name
+			}
+		}
+	})
+	return conflict
+}
+
+// runPlanCLI reads, decodes, and executes a batch plan, mapping errors to the
+// shared exit-code contract: a malformed plan (bad JSON, unknown field,
+// selector-shape, disjointness) is a usage error (exit 2); a read failure or
+// an operation failure (no match, collision, conflict exhausted) is exit 1.
+func runPlanCLI(
+	planPath string,
+	retries int,
+	logger *slog.Logger,
+	stdin io.Reader,
+	stdout, stderr io.Writer,
+	jsonOutput bool,
+) int {
+	var r io.Reader
+	if planPath == "-" {
+		r = stdin
+	} else {
+		data, err := os.ReadFile(filepath.Clean(planPath))
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "sflit:", err)
+			return 1
+		}
+		r = bytes.NewReader(data)
+	}
+	plan, err := decodePlan(r)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "sflit:", err)
+		return 2
+	}
+	if logger == nil {
+		logger = slog.New(nopHandler{})
+	}
+	res, err := runPlan(plan, retries, logger, nil)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "sflit:", err)
 		var usageErr UsageError

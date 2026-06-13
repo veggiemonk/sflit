@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sflit -plan <file.json>` (or `-plan -` to read from stdin): batch mode
+  (ADR-0002). Applies N splits from one source in a single process and
+  commits every sink plus the rewritten source as one atomic N+1-file write,
+  collapsing an orchestrator's whole decomposition to one tool round trip.
+  The JSON plan has a single `source`, a plan-level `move` flag, and an
+  ordered `splits` array; each entry is `{sink, <selector>}` where the
+  selector is exactly one of `regex`, `receiver` (optionally narrowed with
+  `regex`), or `keys` — an explicit `declKeys` list (`Foo`, `T.Foo`,
+  `type T`, `var X`, `const X`) consumed verbatim from `-analyze`'s map, with
+  a sharp "unknown key" error when a name is stale. All selections are
+  validated disjoint, all sinks unique, and no sink the source, before
+  anything is written — overlaps, duplicate sinks, and `sink == source` are
+  one structured usage error (exit 2); per-entry validation errors are
+  attributed as `plan entry N (sink <path>): <message>`. Decoding is strict
+  (unknown fields and trailing data are exit-2 errors; no `version` field).
+  The whole plan is one optimistic transaction, retried on conflict like a
+  single-shot run. `-plan` is mutually exclusive with
+  `-source`/`-sink`/`-regex`/`-receiver`/`-move`. Documented in `--tool-schema`
+  (a top-level `plan` section) and `-h`.
+- A cross-package stranded-reference check for plans: two sinks in one
+  destination package referencing each other are allowed (they land
+  together), while a declaration moved to a different package than a name it
+  references is rejected — the cross-entry generalisation of the single-shot
+  file-local check.
 - `sflit -analyze <file.go>`: a read-only structural map of a Go file for
   LLM split planning (ADR-0003). Prints a dense go-api-style Markdown map to
   stdout — one line per top-level declaration (exported and unexported) with

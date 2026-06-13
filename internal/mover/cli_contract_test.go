@@ -54,6 +54,46 @@ func TestRunCLI_UsageErrorsExit2(t *testing.T) {
 	}
 }
 
+// TestRunCLI_PlanMode pins the -plan dispatch's exit-code contract: a flag
+// conflict and a malformed plan are usage errors (exit 2), a missing plan file
+// is an operation error (exit 1), and a well-formed plan succeeds (exit 0).
+func TestRunCLI_PlanMode(t *testing.T) {
+	dir := t.TempDir()
+	writeFileForCLITest(t, filepath.Join(dir, "big.go"), "package p\n\nfunc FilterA() {}\n\nfunc Other() {}\n")
+	writeFileForCLITest(t, filepath.Join(dir, "plan.json"),
+		`{"source":"big.go","move":true,"splits":[{"sink":"a.go","regex":"^FilterA$"}]}`)
+	t.Chdir(dir)
+
+	tests := []struct {
+		name  string
+		args  []string
+		stdin string
+		want  int
+		errOn string
+	}{
+		{"flag conflict", []string{"-plan", "plan.json", "-move"}, "", 2, "cannot be combined with -move"},
+		{"malformed stdin", []string{"-plan", "-"}, "{not json", 2, ""},
+		{"unknown field", []string{"-plan", "-"}, `{"source":"big.go","nope":1,"splits":[]}`, 2, "unknown field"},
+		{"missing plan file", []string{"-plan", "absent.json"}, "", 1, ""},
+		{"ok", []string{"-plan", "plan.json", "-json"}, "", 0, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			got := RunCLI(tt.args, strings.NewReader(tt.stdin), &stdout, &stderr)
+			if got != tt.want {
+				t.Fatalf("exit = %d, want %d; stderr:\n%s", got, tt.want, stderr.String())
+			}
+			if tt.errOn != "" && !strings.Contains(stderr.String(), tt.errOn) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tt.errOn)
+			}
+			if tt.want != 0 && stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty on failure", stdout.String())
+			}
+		})
+	}
+}
+
 func TestRunCLI_VersionFlags(t *testing.T) {
 	for _, args := range [][]string{{"-v"}, {"-version"}, {"--version"}} {
 		t.Run(args[0], func(t *testing.T) {

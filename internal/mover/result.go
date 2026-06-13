@@ -13,3 +13,22 @@ type Result struct {
 	// (ADR-0001) — observability for orchestrators fanning out runs.
 	Attempts int `json:"attempts"`
 }
+
+// PlanResult holds the outcome of a successful batch (plan) Run. It
+// generalises [Result] to one source and N sinks: the per-entry matched
+// declarations live in Splits, and DeclarationsRemaining/Attempts describe the
+// single N+1-file transaction (ADR-0002).
+type PlanResult struct {
+	Source                string            `json:"source"`
+	Splits                []PlanSplitResult `json:"splits"`
+	DeclarationsRemaining int               `json:"declarations_remaining"`
+	Attempts              int               `json:"attempts"`
+	Move                  bool              `json:"move"`
+}
+
+// PlanSplitResult is one entry's outcome: the sink written and the declKeys
+// that landed in it, in plan order.
+type PlanSplitResult struct {
+	Sink    string   `json:"sink"`
+	Matched []string `json:"matched"`
+}

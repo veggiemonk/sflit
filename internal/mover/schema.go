@@ -26,6 +26,10 @@ func toolSchemaJSON() []byte {
 					"type":        "string",
 					"description": "Receiver type name. Alone: selects the type declaration if present plus every method (copy by default; move with -move). With -regex: restricts to methods of that type matching the regex.",
 				},
+				"plan": map[string]any{
+					"type":        "string",
+					"description": "Path to a JSON batch plan (or - to read it from stdin). Applies N splits from one source in a single atomic N+1-file commit. Mutually exclusive with -source/-sink/-regex/-receiver/-move (the plan carries them). See the top-level \"plan\" key for the format.",
+				},
 				"move": map[string]any{
 					"type":        "boolean",
 					"description": "Delete matched declarations from source after writing sink. Required when sink is in the same directory as source: copying there would duplicate declarations.",
@@ -125,6 +129,42 @@ func toolSchemaJSON() []byte {
 			"description":    "Read-only structural map of a Go file for split planning (ADR-0003). Prints a go-api-style Markdown map to stdout and exits; no locks, no commit, AST only. One line per top-level declaration (exported AND unexported) with its @start,end line span, the package-level names it references (refs:, cohesion signal), and the imports it uses (uses:, advisory). Followed by Receivers, a Constraints list of move-blocking hazards (iota const blocks, init functions, file build constraints), and a Cycles list of mutually-recursive declarations that cannot be separated. Every signature round-trips to a selector key (strip receiver *, drop params), so the map names declarations directly. refs/uses are syntactic (no type checker): a shadowing local can mis-edge, and only bare names and receiver-self method calls resolve, so cross-type method cycles may be under-reported — they inform clustering, not correctness. Single .go file only for now; directory/package mode is planned. Exit codes match the mover: 0 success, 1 read/parse error, 2 usage error (missing target or directory).",
 			"data_direction": "Output is human-readable text (data flowing TO the LLM); there is no -json form. The plan an LLM writes back is strict JSON (data flowing FROM the LLM).",
 			"example_output": "# analyze app.go\n\nmain — 1208 lines, 47 decls (12 exported, 35 unexported)\n\n## Declarations\n\napp.go, type App struct  @42,78  refs:keyMap,streamState\napp.go, method (App) View() string  @202,290  uses:lipgloss  refs:App.renderHeader,headerStyle\napp.go, const C  @10,14  iota-group:C,D\n\n## Constraints\n\niota   C,D @10,14  splitting the const block changes iota values\n\n## Cycles (cannot be separated)\n\nApp.Update ↔ App.handleKey",
+		},
+		"plan": map[string]any{
+			"command":     "sflit -plan <file.json>   (or: sflit -plan -   to read the plan from stdin)",
+			"description": "Batch mode (ADR-0002): apply N splits from ONE source in a single process and commit every sink plus the rewritten source as one atomic N+1-file write. Collapses an orchestrator's whole decomposition to one tool round trip instead of N. All selections are validated disjoint BEFORE anything is written; a half-applied split cannot exist on disk. Runtime knobs stay flags: -retries/-json/-debug describe the run, not the plan, and -plan is mutually exclusive with -source/-sink/-regex/-receiver/-move.",
+			"format": map[string]any{
+				"source": "single source Go file (string, required)",
+				"move":   "plan-level move flag (bool, default false); copy and move cannot be mixed within one plan",
+				"splits": "ordered array of entries; each is {sink, <selector>} where <selector> is EXACTLY ONE of: regex (name pattern), receiver (type, optionally narrowed with regex), or keys (explicit declKeys list). keys is mutually exclusive with regex/receiver.",
+			},
+			"selectors": map[string]string{
+				"regex":    "Same as -regex: name pattern over all top-level decls, grouped blocks narrowed.",
+				"receiver": "Same as -receiver: a type and its methods; add regex to restrict to matching methods.",
+				"keys":     "An explicit list of declKeys exactly as analyze emits them (Foo, T.Foo, type T, var X, const X). The round-trip selector: name the exact declarations analyze showed, no regex to mis-anchor. A key matching no declaration is a sharp 'unknown key' error.",
+			},
+			"disjointness":    "Every selected declaration must belong to exactly one entry, every sink must be unique, and no sink may be the source. Overlaps, duplicate sinks, and sink==source are reported as a single structured usage error (exit 2) before any write. Each per-entry validation error (no match, collision, package/build-constraint mismatch, cross-package stranded reference) is attributed as 'plan entry N (sink <path>): <message>'.",
+			"strict_decoding": "Unknown fields and trailing data are usage errors (exit 2). There is no version field — an old binary rejects a newer plan loudly via the strict decoder, and this schema is the source of truth.",
+			"example_plan": map[string]any{
+				"source": "app.go",
+				"move":   true,
+				"splits": []map[string]any{
+					{"sink": "keys.go", "regex": "^key|^defaultKeyMap$"},
+					{"sink": "view.go", "receiver": "App", "regex": "^View$|^render"},
+					{"sink": "stream.go", "receiver": "StreamState"},
+					{"sink": "io.go", "keys": []string{"readConfig", "App.flush", "errClosed"}},
+				},
+			},
+			"example_output": map[string]any{
+				"source":                 "app.go",
+				"move":                   true,
+				"attempts":               1,
+				"declarations_remaining": 9,
+				"splits": []map[string]any{
+					{"sink": "keys.go", "matched": []string{"keyMap", "defaultKeyMap"}},
+					{"sink": "view.go", "matched": []string{"App.View", "App.renderHeader"}},
+				},
+			},
 		},
 		"concurrency": "Safe to fan out N concurrent invocations on the same files with no external coordination. Each run hashes source and sink at parse and verifies them under a short per-file lock at commit; a conflicting write (sflit or any other tool) triggers a re-run against the fresh content, up to -retries times. Sidecar lock files (.<name>.sflit.lock) are removed on release; on windows they are left behind (best-effort platform) and are safe to ignore.",
 		"exit_codes": map[string]string{

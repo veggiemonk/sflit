@@ -14,7 +14,7 @@ import (
 func TestHelpText_FlagsAppearInOutput(t *testing.T) {
 	var cfg Config
 	var jsonOutput, debug bool
-	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug)
+	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug, new(string))
 
 	flags := map[string]bool{}
 	fs.VisitAll(func(f *flag.Flag) { flags[f.Name] = true })
@@ -32,7 +32,7 @@ func TestHelpText_FlagsAppearInOutput(t *testing.T) {
 func TestHelpText_DefaultsMatchFlagSet(t *testing.T) {
 	var cfg Config
 	var jsonOutput, debug bool
-	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug)
+	fs := cliFlagSet(io.Discard, &cfg, &jsonOutput, &debug, new(string))
 
 	fs.VisitAll(func(f *flag.Flag) {
 		// Skip flags with empty or false defaults (default-false bools).

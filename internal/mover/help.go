@@ -121,6 +121,36 @@ Analyze (read-only structural map for split planning):
       correctness. Currently a single .go file only; directory/package mode
       is planned.
 
+Batch plan (apply N splits from one source in one atomic commit):
+  sflit -plan <file.json>   (or: sflit -plan -   to read from stdin)
+      Read a JSON plan and apply every split from one source in a single
+      process, committing all sinks plus the rewritten source as one
+      atomic N+1-file write. All selections are validated disjoint before
+      anything is written, so a half-applied split cannot exist on disk.
+      -plan is mutually exclusive with -source/-sink/-regex/-receiver/-move;
+      -retries/-json/-debug still apply (they describe the run, not the plan).
+
+      Plan format (strict JSON; unknown fields are rejected with exit 2):
+        {
+          "source": "app.go",
+          "move": true,
+          "splits": [
+            { "sink": "keys.go",   "regex": "^key|^defaultKeyMap$" },
+            { "sink": "view.go",   "receiver": "App", "regex": "^View$|^render" },
+            { "sink": "stream.go", "receiver": "StreamState" },
+            { "sink": "io.go",     "keys": ["readConfig", "App.flush", "errClosed"] }
+          ]
+        }
+
+      Each entry uses exactly one selector form: regex, receiver (optionally
+      with regex), or keys. The keys form takes an explicit list of declKeys
+      exactly as 'sflit -analyze' emits them (Foo, T.Foo, type T, var X,
+      const X) — the precise round-trip selector, with an exact "unknown key"
+      error when a name is stale. Selections must be disjoint, every sink must
+      be unique, and no sink may be the source; violations are one structured
+      usage error (exit 2). Per-entry errors are attributed as
+      "plan entry N (sink <path>): <message>".
+
 Other:
   -v, -version, --version  Print version information
   --tool-schema  Print JSON tool definition with examples (for agent integration)
