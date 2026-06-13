@@ -232,16 +232,23 @@ func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) 
 	// -json/--json switches the map to the machine-readable form
 	// (analyzeTargetJSON) so tooling can pipe analyze→plan without
 	// hand-transcribing declKeys; any other trailing token is a usage error.
-	if target, rest, ok := analyzeArg(args); ok {
+	if eqTarget, rest, ok := analyzeArg(args); ok {
 		jsonMap := false
+		target := eqTarget
+		targetSet := eqTarget != ""
+		badArg := false
 		for _, a := range rest {
 			if a == "-json" || a == "--json" {
 				jsonMap = true
 				continue
 			}
-			target = "" // any other trailing token forces the usage error below
+			if targetSet {
+				badArg = true // a second positional (or eqTarget + a positional)
+				continue
+			}
+			target, targetSet = a, true
 		}
-		if target == "" {
+		if !targetSet || badArg {
 			_, _ = fmt.Fprintln(stderr, "sflit: usage: sflit -analyze <file.go> [-json]")
 			return 2
 		}

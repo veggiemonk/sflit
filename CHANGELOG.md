@@ -105,6 +105,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A plan entry's `header` is rejected as a usage error (exit 2) when it
+  contains a newline, with the entry attributed (`plan entry N (sink <path>):
+  header must be a single line`). Previously a multi-line header rendered as
+  one `//`-prefixed line followed by bare uncompilable text and failed late
+  and opaquely inside `imports.Process`, aborting the whole atomic plan with
+  exit 1 and no indication the header was at fault.
+- `sflit -analyze -json <file.go>` now accepts `-json` before the target, not
+  only after it, and `sflit -analyze -json` with the file omitted is a usage
+  error (exit 2) instead of a misleading "no such file: -json" operation
+  error — the flag is no longer swallowed as the filename.
 - `--tool-schema` now documents the `-debug` flag (it was missing) and shows
   the `attempts` field in its example outputs; the documented `retries`
   default is tied to the implementation constant instead of duplicating it.

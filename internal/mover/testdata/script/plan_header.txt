@@ -12,6 +12,13 @@ cmp beta.go expected_beta.go
 exec sflit -plan existingplan.json -json
 cmp gamma.go expected_gamma.go
 
+# A multi-line header is rejected up front as a plan-shape error (exit 2),
+# not allowed to fail late as an opaque parse error from imports.Process. The
+# sink it targets must not be created.
+! exec sflit -plan badheaderplan.json -json
+stderr 'header must be a single line'
+! exists delta.go
+
 -- src.go --
 package demo
 
@@ -50,5 +57,13 @@ func Gamma() int { return 3 }
   "move": true,
   "splits": [
     { "sink": "gamma.go", "keys": ["Gamma"], "header": "this header must be ignored" }
+  ]
+}
+-- badheaderplan.json --
+{
+  "source": "src.go",
+  "move": true,
+  "splits": [
+    { "sink": "delta.go", "keys": ["Beta"], "header": "line one\nline two" }
   ]
 }

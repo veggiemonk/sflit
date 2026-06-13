@@ -25,6 +25,15 @@ stdout '"package": "demo"'
 ! exec sflit -analyze app.go -bogus
 stderr 'usage: sflit -analyze <file.go> \[-json\]'
 
+# -json may also precede the target (flag-before-positional ordering).
+exec sflit -analyze -json app.go
+stdout '"package": "demo"'
+
+# -json with the target omitted is a usage error (exit 2), not a "no such
+# file -json" operation error — the flag must not be swallowed as the target.
+! exec sflit -analyze -json
+stderr 'usage: sflit -analyze <file.go> \[-json\]'
+
 # A directory with -json is still the not-yet-implemented usage error.
 mkdir sub
 ! exec sflit -analyze sub -json

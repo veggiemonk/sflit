@@ -57,6 +57,9 @@ func TestPlanValidate(t *testing.T) {
 		{"bad regex", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "("}}}, "invalid regex"},
 		{"empty key", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{""}}}}, "empty key"},
 		{"malformed key", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Keys: []string{"type "}}}}, "malformed key"},
+		{"ok header", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "b.go — the X half"}}}, ""},
+		{"newline header", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "line one\nline two"}}}, "header must be a single line"},
+		{"carriage-return header", Plan{Source: "a.go", Splits: []PlanSplit{{Sink: "b.go", Regex: "^X", Header: "line one\rline two"}}}, "header must be a single line"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -113,6 +113,18 @@ func (p Plan) validate() error {
 				return usageError(fmt.Errorf("plan entry %d (sink %s): %w", i+1, s.Sink, err))
 			}
 		}
+		// Header renders as a single `// <header>` line before the package
+		// clause; a newline would push everything after it out of the comment
+		// and produce uncompilable bytes that fail late in imports.Process with
+		// an opaque parse error. Reject it here as a plan-shape error instead.
+		// (A build-constraint directive cannot be smuggled in: injectFileHeader
+		// always emits `// ` with a space, never the `//go:build` form.)
+		if strings.ContainsAny(s.Header, "\n\r") {
+			return usageError(fmt.Errorf(
+				"plan entry %d (sink %s): header must be a single line (no newline)",
+				i+1, s.Sink,
+			))
+		}
 	}
 	return nil
 }

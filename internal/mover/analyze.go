@@ -36,14 +36,15 @@ import (
 	"strings"
 )
 
-// analyzeArg recognises the -analyze invocation in args[0] and extracts its
-// target. It accepts the space form (target in args[1]) and Go's equals form
-// (-analyze=target), in both -analyze and --analyze spellings. ok reports
-// whether args[0] is an analyze flag at all; the caller validates that target
-// is non-empty and rest is empty. Done here, before flag parsing, because the
-// equals form would otherwise reach the move-mode flag set as an undefined
-// flag and dump the wrong help.
-func analyzeArg(args []string) (target string, rest []string, ok bool) {
+// analyzeArg recognises the -analyze invocation in args[0], in both -analyze
+// and --analyze spellings. For Go's equals form (-analyze=target) it returns
+// the value as eqTarget; for the space form it returns eqTarget="" and the
+// trailing tokens as rest, leaving the caller to separate the positional
+// target from the optional -json flag. ok reports whether args[0] is an
+// analyze flag at all. Done here, before flag parsing, because the equals form
+// would otherwise reach the move-mode flag set as an undefined flag and dump
+// the wrong help.
+func analyzeArg(args []string) (eqTarget string, rest []string, ok bool) {
 	if len(args) == 0 {
 		return "", nil, false
 	}
@@ -54,10 +55,12 @@ func analyzeArg(args []string) (target string, rest []string, ok bool) {
 		return t, args[1:], true
 	}
 	if args[0] == "-analyze" || args[0] == "--analyze" {
-		if len(args) >= 2 {
-			return args[1], args[2:], true
-		}
-		return "", nil, true
+		// Space form: the value is among rest, not pre-committed as args[1].
+		// Returning the trailing tokens lets the caller separate the optional
+		// -json flag from the positional target uniformly, so `-analyze -json
+		// file.go` (flag before target) and a missing target are classified
+		// correctly rather than swallowing `-json` as the filename.
+		return "", args[1:], true
 	}
 	return "", nil, false
 }
