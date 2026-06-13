@@ -1,0 +1,10 @@
+# sflit — agent notes
+
+## Quality gate
+- `make check` = lint + vuln + test + build + doc. Must be green before a task is done.
+- `make fix` runs `golangci-lint --fix`: auto-fixes gofumpt/golines/fieldalignment/dupword, but (a) `fieldalignment` reorders struct fields — update positional literals to NAMED fields, and (b) it can over-fix: `dupword` strips intentional repeated column words like `"init   init"` (guard with `//nolint:dupword`).
+- Lint config (`govet: enable-all`) applies `fieldalignment`, `gocritic` (incl. `rangeValCopy`), and `prealloc` to TEST files too. Range large structs by index/pointer, not by value.
+
+## Golden tests
+- Regenerate with `go test ./internal/mover/ -run TestGolden -update` (`-update` flag, see `golden_test.go`).
+- Goldens analyze the real source files, so editing a source file shifts `start`/`end` line numbers → regen the golden. Verify the diff is only line-numbers/key-order, never field-name/value changes (those are the published contract).
