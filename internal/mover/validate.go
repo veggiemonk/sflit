@@ -357,14 +357,17 @@ func pathFoldKey(path string) string {
 
 // sameFile reports whether the source and sink paths name one file.
 // Byte-equal cleaned absolute paths match without touching the filesystem;
-// otherwise both paths are stat-ed so that case-aliased spellings on a
-// case-insensitive volume, normalization aliases, and hardlinks compare
-// equal via os.SameFile. A sink that does not exist yet has no inode to
-// os.SameFile against, so a case-folded key comparison (pathFoldKey, the same
-// fold the lock layer uses) catches an aliased not-yet-existing sink up front
-// — without it, two aliased new spellings would both pass and clobber one
-// inode at commit. The source is stat-ed only after the sink resolves, so the
-// unit-test convention of placeholder paths never reaches it.
+// otherwise the sink is stat-ed. When the sink EXISTS, identity is decided by
+// os.SameFile (inode), so case-aliased spellings and hardlinks on a
+// case-insensitive volume compare equal, while two genuinely distinct files
+// that merely fold to one key on a case-SENSITIVE volume (e.g. Handler.go and
+// handler.go, both present) are correctly reported as different — the inode is
+// the ground truth when it exists. Only when the sink does NOT exist yet (no
+// inode to compare) does it fall back to the case-folded key (pathFoldKey, the
+// same fold the lock layer uses): without it, two aliased new spellings would
+// both pass and clobber one inode at commit. The source is stat-ed only after
+// the sink resolves, so the unit-test convention of placeholder paths never
+// reaches it.
 func sameFile(source, sink string) (bool, error) {
 	src, err := filepath.Abs(filepath.Clean(source))
 	if err != nil {
@@ -377,14 +380,13 @@ func sameFile(source, sink string) (bool, error) {
 	if src == snk {
 		return true, nil
 	}
-	// Case-fold key match catches aliased spellings of one not-yet-existing
-	// target before the stat (which would fail on a missing sink and miss it).
-	if pathFoldKey(source) == pathFoldKey(sink) {
-		return true, nil
-	}
 	sinkInfo, err := os.Stat(snk)
 	if err != nil {
-		return false, nil //nolint:nilerr // a sink that cannot be stat-ed cannot be the existing source
+		// A sink that does not exist yet has no inode to os.SameFile against,
+		// so fall back to the case-folded key: it catches an aliased
+		// not-yet-existing target before commit would clobber one inode.
+		//nolint:nilerr // a missing sink is expected, not an error: fold-key decides
+		return pathFoldKey(source) == pathFoldKey(sink), nil
 	}
 	srcInfo, err := os.Stat(src)
 	if err != nil {

@@ -39,6 +39,45 @@ func TestSameFile_DistinctNewSinksNotEqual(t *testing.T) {
 	}
 }
 
+// TestSameFile_DistinctExistingCaseAliasedFiles pins that two GENUINELY
+// distinct files whose names differ only in case (Handler.go vs handler.go)
+// are reported as different when both exist on a case-sensitive volume. The
+// inode (os.SameFile) is ground truth once the sink exists; the pre-stat
+// case-fold key must not short-circuit and conflate them, or a legitimate
+// same-directory move between two such files is wrongly rejected on Linux.
+// Skipped on case-insensitive volumes, where the two names are one file.
+func TestSameFile_DistinctExistingCaseAliasedFiles(t *testing.T) {
+	dir := t.TempDir()
+	lower := filepath.Join(dir, "handler.go")
+	upper := filepath.Join(dir, "Handler.go")
+	if err := os.WriteFile(lower, []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(upper, []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Probe case-sensitivity: if both names resolve to one inode, the volume
+	// is case-insensitive and the scenario under test cannot exist here.
+	li, err := os.Stat(lower)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui, err := os.Stat(upper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(li, ui) {
+		t.Skip("case-insensitive volume: Handler.go and handler.go are one file")
+	}
+	same, err := sameFile(lower, upper)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same {
+		t.Fatal("sameFile = true for two distinct existing case-aliased files, want false")
+	}
+}
+
 func TestValidate_EmptySelection(t *testing.T) {
 	fset, src := mustParse(t, "package p\nfunc Foo(){}\n")
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, nil, false)
