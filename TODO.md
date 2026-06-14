@@ -51,6 +51,13 @@ Entry format:
 - **Why deferred:** quality-only; not part of the 2026-06-14 mover-cleanup scope.
 - **Acceptance:** one authoritative source for the blocked-splits/analyze prose, with `-h`, `--tool-schema`, and the analyze output derived from it; existing help/schema tests stay green.
 
+## Drift seams left by the single-shot→split collapse (test-only compositions + copied OS/arch tables)
+
+- **Kind:** deferred improvement (DRY / altitude, LOW). Surfaced by the 2026-06-14 code review of the mover-cleanup/split branch.
+- **Context:** three consolidation gaps the collapse onto `runSplit` left behind. (1) **`validateRenderOp` has zero production callers** (`internal/mover/validate.go`) — production composes `validateRenderOpStructural` per entry then `validateStrandedRefs` once over all entries (`split.go`), while `validateRenderOp` re-composes the same two checks for tests only. A test asserting through it exercises a parallel path that can silently drift from production ordering/attribution — the exact copy-paste seam the collapse set out to remove. (2) **`newMoveCommit` / `newCopyCommit` are test-only shims** over `newSplitCommit` (`internal/mover/commit_build.go`), used only by `write_test.go` / `concurrent_test.go`; lower risk since they delegate, but the commit-atom unit tests validate the two-file shim spelling, not the `renderedFile`/`[]renderedFile` shape production builds. (3) **`knownOS` / `knownArch` are a verbatim copy of go/build's std-lib tables** (`internal/mover/edge_cases.go`); `filenameImpliedConstraints` goes stale as Go adds GOOS/GOARCH — under a newer toolchain a new suffix is invisible to the table, so a `foo_newos.go` → `bar.go` move that *should* be rejected would pass. Comment acknowledges append-only, but the copy can only ever lag the running toolchain.
+- **Why deferred:** quality-only; no observable correctness bug today (verified equivalent; suite green). Out of the agreed mechanical-fix scope for the 2026-06-14 pass (only the `all []extraction` prealloc and the double-`dirIdentity` dedup landed).
+- **Acceptance:** either delete `validateRenderOp` (and route the tests through the production composition / `runSplit`) or document why the N=1 wrapper must stay; decide whether the commit shims earn their keep or tests should build through `newSplitCommit`; replace the copied OS/arch tables with a go/build constraints API (e.g. `build.Default.MatchFile`) or pin the staleness risk with a test that fails when the running toolchain knows a GOOS/GOARCH the table doesn't. Full suite stays green.
+
 ## Remaining findings from the 2026-06 multi-agent quality review
 
 - **Kind:** deferred improvement (explicitly scoped out of the agreed fix sequence — "only if the user asks / time permits").

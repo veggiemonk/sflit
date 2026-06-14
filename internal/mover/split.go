@@ -180,7 +180,11 @@ func runSplit(
 	// source intact and is never rendered (verify-only at commit).
 	srcRendered := renderedFile{snap: srcSnap}
 	if move {
-		var all []extraction
+		total := 0
+		for i := range entries {
+			total += len(entries[i].extracted)
+		}
+		all := make([]extraction, 0, total)
 		for i := range entries {
 			all = append(all, entries[i].extracted...)
 		}

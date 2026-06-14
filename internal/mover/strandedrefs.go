@@ -57,7 +57,7 @@ func validateStrandedRefs(src *ast.File, srcPath string, move bool, entries []sp
 	// compile.
 	for i := range entries {
 		ent := &entries[i]
-		homeDir := dirIdentity(ent.op.SinkPath)
+		homeDir := pd.entryDirs[i]
 		for _, e := range ent.extracted {
 			stranded := pd.crossDirRefs(e.Decl, homeDir)
 			if len(stranded) > 0 {
@@ -140,17 +140,19 @@ func strandedReverseErr(srcPath string, keys, away []string) error {
 // defaults to the source directory; an entry overrides its selection to the
 // entry's sink directory.
 type planDest struct {
-	declDest map[any]string                       // FuncDecl or spec node -> dir identity
-	nameDest map[*ast.ValueSpec]map[string]string // narrowed name -> dir identity
-	srcDir   string
+	declDest  map[any]string                       // FuncDecl or spec node -> dir identity
+	nameDest  map[*ast.ValueSpec]map[string]string // narrowed name -> dir identity
+	srcDir    string
+	entryDirs []string // dirIdentity(entries[i].op.SinkPath), index-aligned with entries
 }
 
 func buildPlanDest(src *ast.File, srcPath string, entries []splitEntry) planDest {
 	srcDir := dirIdentity(srcPath)
 	pd := planDest{
-		srcDir:   srcDir,
-		declDest: make(map[any]string),
-		nameDest: make(map[*ast.ValueSpec]map[string]string),
+		srcDir:    srcDir,
+		declDest:  make(map[any]string),
+		nameDest:  make(map[*ast.ValueSpec]map[string]string),
+		entryDirs: make([]string, len(entries)),
 	}
 	for _, n := range topLevelNodes(src) {
 		pd.declDest[n] = srcDir
@@ -158,6 +160,7 @@ func buildPlanDest(src *ast.File, srcPath string, entries []splitEntry) planDest
 	for i := range entries {
 		ent := &entries[i]
 		dir := dirIdentity(ent.op.SinkPath)
+		pd.entryDirs[i] = dir
 		tc := renderOp{extracted: ent.extracted}.classifyTravel()
 		for d := range tc.decls {
 			if gd, ok := d.(*ast.GenDecl); ok {
