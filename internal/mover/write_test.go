@@ -466,19 +466,21 @@ func TestLockAllPartialAcquireRollback(t *testing.T) {
 	}
 
 	// A fresh acquire on a.go must not block: locks exclude between fds, so a
-	// leaked first lock would block forever.
-	acquired := make(chan struct{})
+	// leaked first lock would block forever. Wait for the goroutine to fully
+	// finish (acquire + release) before returning: a goroutine outliving the
+	// test races the next test's writes to the package-global lock test hook.
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		release, err := acquireFileLock(a)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		close(acquired)
 		_ = release()
 	}()
 	select {
-	case <-acquired:
+	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("first lock leaked: partial acquire was not rolled back")
 	}
