@@ -1,10 +1,12 @@
 package mover
 
 import (
+	"bytes"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"sort"
 	"strings"
@@ -137,6 +139,19 @@ func addDeclUnits(units map[string][]string, fset *token.FileSet, src string, d 
 			return nil // goimports-managed; legitimately differs across a split
 		}
 		for _, s := range x.Specs {
+			// A one-to-one multi-name spec (`var a, b = 1, 2`) is narrowed by
+			// the mover into per-name single-name specs that may land in
+			// different files (select.go: rejectUnsafePartialMultiNameValueSpec
+			// permits exactly the len(Values)==len(Names) case). Decompose it
+			// the same way on both sides so the narrowed and whole spellings
+			// normalize to the same per-name multiset.
+			if vs, ok := s.(*ast.ValueSpec); ok && len(vs.Names) > 1 &&
+				len(vs.Values) == len(vs.Names) {
+				if err := addMultiNameUnits(units, fset, x.Tok, vs); err != nil {
+					return err
+				}
+				continue
+			}
 			keys := specKeys(x.Tok, s)
 			if len(keys) == 0 {
 				continue
@@ -167,6 +182,34 @@ func addDeclUnits(units map[string][]string, fset *token.FileSet, src string, d 
 			for _, k := range keys {
 				units[k] = append(units[k], text)
 			}
+		}
+	}
+	return nil
+}
+
+// addMultiNameUnits decomposes a one-to-one multi-name ValueSpec into one
+// normalized unit per declared name, keyed like specKeys. Each unit is printed
+// from the AST (name, shared type, paired value) rather than sliced from
+// source, since the names share a single doc/inline comment that cannot be
+// faithfully attributed per name — the mover drops it on narrowing too, so both
+// the whole and narrowed spellings reduce to the same comment-free form.
+func addMultiNameUnits(units map[string][]string, fset *token.FileSet, tok token.Token, vs *ast.ValueSpec) error {
+	for j, name := range vs.Names {
+		one := &ast.ValueSpec{
+			Names:  []*ast.Ident{name},
+			Type:   vs.Type,
+			Values: []ast.Expr{vs.Values[j]},
+		}
+		var buf bytes.Buffer
+		if err := printer.Fprint(&buf, fset, one); err != nil {
+			return fmt.Errorf("%s %s: %w", tok, name.Name, err)
+		}
+		text, err := normalize(tok.String() + " (\n" + buf.String() + "\n)")
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", tok, name.Name, err)
+		}
+		for _, k := range specKeys(tok, one) {
+			units[k] = append(units[k], text)
 		}
 	}
 	return nil

@@ -51,13 +51,6 @@ Entry format:
 - **Why deferred:** quality-only; not part of the 2026-06-14 mover-cleanup scope.
 - **Acceptance:** one authoritative source for the blocked-splits/analyze prose, with `-h`, `--tool-schema`, and the analyze output derived from it; existing help/schema tests stay green.
 
-## FuzzSplit target wiring the existing TypeCheckFiles + declKeys oracles
-
-- **Kind:** deferred improvement (test coverage, MED — cheap, high bug-catching leverage). Split out of the 2026-06 multi-agent review umbrella.
-- **Context:** the split pipeline has two correctness oracles already written — `TypeCheckFiles` (the output compiles) and `declKeys`/`SemEqual` (no declaration gained or lost across the split). A `FuzzSplit` target that generates source files + selection criteria and asserts both oracles after a move/copy would exercise the parser/extractor/renderer seams far past the hand-written table tests. Repro/recommendation in the 2026-06 review artifact: `~/.claude/projects/-Users-julien-perso-sflit/d4f94d76-fb73-494f-b478-8a5d428d50f7/tool-results/bvz4m2ki0.txt`.
-- **Why deferred:** out of the approved scope for the review's fix batches.
-- **Acceptance:** `FuzzSplit` in `internal/mover` drives a move/copy and asserts `TypeCheckFiles` + decl-key conservation on the result; a seed corpus covers the known edge cases (multi-name ValueSpec, embedded directives, build-constrained files); `go test -run=Fuzz -fuzz` finds no falsifying input in a short run.
-
 ## Resolve symlinks in the commit atom and lock identity
 
 - **Kind:** deferred improvement (correctness, MED). **Decided 2026-06-12.** Split out of the review umbrella.

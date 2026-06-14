@@ -115,6 +115,36 @@ func TestSemEqual_GroupedConstSplit(t *testing.T) {
 	}
 }
 
+// A one-to-one multi-name ValueSpec (`var a, b = 1, 2`) that the mover
+// legitimately narrows into per-name single-name specs across two files must
+// stay EQUAL: each name carries its own value, so the split loses nothing.
+func TestSemEqual_MultiNameOneToOneSplit(t *testing.T) {
+	before := []string{"package p\n\nvar a, b = 1, 2\n"}
+	after := []string{
+		"package p\n\nvar a = 1\n",
+		"package p\n\nvar b = 2\n",
+	}
+	if err := SemEqual(before, after); err != nil {
+		t.Fatalf("want equal across one-to-one multi-name split, got %v", err)
+	}
+}
+
+// The unsafe shared-value spec (`var a, b = f()`) is never narrowed by the
+// mover, so it travels whole; equality must hold for the whole-spec move and a
+// genuine corruption (one name vanishing) must still be caught.
+func TestSemEqual_MultiNameSharedValueWhole(t *testing.T) {
+	src := "package p\n\nfunc f() (int, int) { return 1, 2 }\n"
+	before := []string{src + "\nvar a, b = f()\n"}
+	after := []string{src + "\nvar a, b = f()\n"}
+	if err := SemEqual(before, after); err != nil {
+		t.Fatalf("want equal for whole shared-value spec, got %v", err)
+	}
+	dropped := []string{src + "\nvar a = 1\n"}
+	if err := SemEqual(before, dropped); err == nil {
+		t.Fatal("want inequality: shared-value spec lost a name")
+	}
+}
+
 // gofmt normalization and import churn are legitimate render effects.
 func TestSemEqual_FormatAndImportChurn(t *testing.T) {
 	a := []string{"package p\n\nimport \"fmt\"\n\nfunc Foo()    {fmt.Println( \"x\" )}\n"}
