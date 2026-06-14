@@ -9,6 +9,14 @@ stderr 'use the move command'
 ! exists b.go
 cmp a.go a_before.go
 
+# -dry-run reports the same rejection as the live run (exit 1, same message),
+# not the plan path's exit-2 "set move:true" wording — a dry-run must not
+# reclassify the error the real run would raise.
+! exec sflit copy -source a.go -regex '^Filter$' -sink b.go -dry-run
+stderr 'cannot copy within the same directory'
+stderr 'use the move command'
+! exists b.go
+
 # The same invocation with -move is the supported same-directory split.
 exec sflit move -source a.go -regex '^Filter$' -sink b.go
 cmp a.go expected_a.go

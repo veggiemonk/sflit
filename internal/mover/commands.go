@@ -2,8 +2,8 @@
 // schema, version) and the helpers they share. Each body parses its own
 // flag.FlagSet, does its own stdout/stderr reporting, and returns an error
 // solely to convey the exit code to RunCLI (which prints nothing). move and
-// copy collapse to one runSplitCmd; their -dry-run lowers to a 1-entry plan and
-// reuses the batch preview path (ADR-0002 "single-shot is N=1").
+// copy collapse to one runSplitCmd; their -dry-run previews through the
+// single-shot runDryRun, so it reports the same errors as the live run.
 
 package mover
 
@@ -48,7 +48,8 @@ func bindSplitFlags(fs *flag.FlagSet, cfg *Config) (jsonOut, dryRun, debug *bool
 
 // runSplitCmd backs both move (move=true) and copy (move=false). Non-dry-run
 // routes through the Run library API (the published Result JSON shape);
-// -dry-run lowers to a 1-entry plan and reuses runPlanDryRun's preview.
+// -dry-run routes through the single-shot runDryRun (same validation, no
+// commit), so a dry-run reports the same error and exit code as the live run.
 func runSplitCmd(s cli.Streams, args []string, move bool, verb string) error {
 	var cfg Config
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
@@ -75,12 +76,15 @@ func runSplitCmd(s cli.Streams, args []string, move bool, verb string) error {
 	}
 
 	if *dryRun {
-		plan := Plan{
-			Source: cfg.Source,
-			Move:   move,
-			Splits: []PlanSplit{{Sink: cfg.Sink, Regex: cfg.Regex, Receiver: cfg.Receiver}},
+		res, err := runDryRun(cfg, logger)
+		if err != nil {
+			return reportRunErr(s, *jsonOut, err, res.Attempts)
 		}
-		return executePlan(s, plan, cfg.Retries, logger, *jsonOut, true)
+		if *jsonOut {
+			return reportResult(s, true, res)
+		}
+		printPlanDryRun(s.Stdout, res)
+		return nil
 	}
 
 	res, err := Run(cfg)
@@ -173,6 +177,7 @@ func cmdSchema(s cli.Streams, args []string) error {
 func cmdVersion(s cli.Streams, args []string) error {
 	fs := flag.NewFlagSet("version", flag.ContinueOnError)
 	fs.SetOutput(s.Stderr)
+	fs.Usage = func() { fmt.Fprintln(s.Stderr, "usage: sflit version [-json]") }
 	jsonOut := fs.Bool("json", false, "print version information as JSON")
 	if err := fs.Parse(args); err != nil {
 		return usageError(err)

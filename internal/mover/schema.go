@@ -113,7 +113,10 @@ func copyCommand() map[string]any {
 	// Copy keeps the declarations in source, so a same-directory sink would
 	// duplicate them; the sink must be a different directory (a different
 	// package). Stamp that onto the shared sink note.
-	props, _ := params["properties"].(map[string]any)
+	props, ok := params["properties"].(map[string]any)
+	if !ok {
+		panic("splitParameters() invariant: properties must be map[string]any")
+	}
 	props["sink"] = map[string]any{
 		"type":        "string",
 		"description": "Destination Go file path in a DIFFERENT directory (a different package); created if absent, merged and re-rendered if present (required). A same-directory copy is rejected because it would duplicate the declarations — use the move command instead.",

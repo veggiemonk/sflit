@@ -151,6 +151,18 @@ func validateRenderOp(op renderOp) error {
 	)
 }
 
+// errSameDirCopy is the same-directory copy rejection (exit 1, kind "failed"):
+// the source keeps the declarations, so the package would gain duplicate names
+// and stop compiling. One message used by the live pipeline and the single-shot
+// dry-run preview (runDryRun), so the two paths can't drift.
+func errSameDirCopy(srcPath, sinkPath string) error {
+	return fmt.Errorf(
+		"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use the move command, or copy into a different directory",
+		srcPath,
+		sinkPath,
+	)
+}
+
 // validateRenderOpStructural runs every per-entry pre-write invariant except
 // the stranded-reference check, which validateStrandedRefs runs once over all
 // entries.
@@ -184,11 +196,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 		return err
 	}
 	if !op.Move && same {
-		return fmt.Errorf(
-			"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use the move command, or copy into a different directory",
-			op.SrcPath,
-			op.SinkPath,
-		)
+		return errSameDirCopy(op.SrcPath, op.SinkPath)
 	}
 	type fileRole struct {
 		file *ast.File
