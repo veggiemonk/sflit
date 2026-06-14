@@ -2,6 +2,8 @@ package mover
 
 import (
 	"go/ast"
+	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -91,6 +93,47 @@ func TestFilenameImpliedConstraints(t *testing.T) {
 				t.Fatalf("filenameImpliedConstraints(%q) = %#v, want %#v", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestKnownOSArchNotStale is the staleness ratchet for the hand-copied
+// knownOS/knownArch tables (edge_cases.go). The tables are a verbatim copy of
+// go/build's unexported filename-matching lists; the copy can only ever lag the
+// running toolchain, so a GOOS/GOARCH Go adds after this copy was made would be
+// invisible to filenameImpliedConstraints — a foo_<newos>.go → bar.go move that
+// strips a constraint the sink cannot carry would then pass validation silently.
+//
+// `go tool dist list` is the authoritative runtime source: the filename-matching
+// tables are a superset of buildable ports (they retain retired ones), so every
+// GOOS/GOARCH the toolchain reports MUST already be in our tables. When it is
+// not, Go has grown a value our copy lacks — append it to knownOS/knownArch.
+func TestKnownOSArchNotStale(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not on PATH; cannot check table staleness")
+	}
+	out, err := exec.CommandContext(t.Context(), "go", "tool", "dist", "list").Output()
+	if err != nil {
+		t.Fatalf("go tool dist list: %v", err)
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		goos, goarch, ok := strings.Cut(strings.TrimSpace(line), "/")
+		if !ok {
+			t.Fatalf("unexpected `go tool dist list` line %q (want GOOS/GOARCH)", line)
+		}
+		if !knownOS[goos] {
+			t.Errorf(
+				"knownOS is stale: toolchain reports GOOS %q (from %q) but the table lacks it — add it to knownOS in edge_cases.go",
+				goos,
+				line,
+			)
+		}
+		if !knownArch[goarch] {
+			t.Errorf(
+				"knownArch is stale: toolchain reports GOARCH %q (from %q) but the table lacks it — add it to knownArch in edge_cases.go",
+				goarch,
+				line,
+			)
+		}
 	}
 }
 

@@ -74,9 +74,12 @@ func filenameImpliedConstraints(path string) []string {
 
 // knownOS and knownArch are the GOOS/GOARCH values Go recognizes in filename
 // suffixes. Copied from the Go standard library's internal/syslist
-// (BSD-licensed, © The Go Authors) because the tables are unexported there; the
+// (BSD-licensed, © The Go Authors) because the tables are unexported there. The
 // list is append-only by Go's own contract ("Do not remove from this list, as
-// it is used for filename matching"), so a verbatim copy stays correct.
+// it is used for filename matching"), but a verbatim copy can still lag the
+// running toolchain when Go adds a new value — TestKnownOSArchNotStale ratchets
+// against `go tool dist list` so that gap fails loud instead of silently
+// passing a constraint-stripping move.
 var knownOS = map[string]bool{
 	"aix":       true,
 	"android":   true,
