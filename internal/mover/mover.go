@@ -188,8 +188,7 @@ func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) 
 		out, err := analyze(target)
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "sflit:", err)
-			var usageErr UsageError
-			if errors.As(err, &usageErr) {
+			if errors.As(err, &UsageError{}) {
 				return 2
 			}
 			return 1
@@ -292,8 +291,7 @@ func failRun(stdout, stderr io.Writer, jsonOutput bool, err error, attempts int)
 	} else {
 		_, _ = fmt.Fprintln(stderr, "sflit:", err)
 	}
-	var usageErr UsageError
-	if errors.As(err, &usageErr) {
+	if errors.As(err, &UsageError{}) {
 		return 2
 	}
 	return 1
