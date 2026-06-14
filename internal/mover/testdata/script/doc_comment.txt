@@ -1,5 +1,5 @@
 # Doc comment travels with the moved decl.
-exec sflit -source a.go -sink b.go -regex '^Foo' -move
+exec sflit move -source a.go -sink b.go -regex '^Foo'
 grep 'Foo does the thing' b.go
 ! grep 'Foo does the thing' a.go
 

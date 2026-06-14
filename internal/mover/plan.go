@@ -17,7 +17,7 @@ import (
 )
 
 // Plan is a batch split: one source, one plan-level move flag, and an ordered
-// list of {sink, selector} entries. JSON contract (--tool-schema "plan");
+// list of {sink, selector} entries. JSON contract (schema command, "plan" key);
 // decoding is strict so a typo'd field fails loudly at exit 2.
 type Plan struct {
 	Source string      `json:"source"`

@@ -24,7 +24,7 @@ type analyzeJSON struct {
 }
 
 // analyzeDecl is one Declarations entry. Key is byte-identical to the
-// declKey/-plan selector vocabulary (e.g. "type commitEntry", "var errConflict").
+// declKey/plan selector vocabulary (e.g. "type commitEntry", "var errConflict").
 // File is the source-file basename, emitted only in package (directory) mode.
 type analyzeDecl struct {
 	Key      string   `json:"key"`

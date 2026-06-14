@@ -3,7 +3,7 @@
 # Expect: non-zero exit, stderr identifies build constraint mismatch, files unchanged.
 cp a.go a_before.go
 cp b.go b_before.go
-! exec sflit -source a.go -sink b.go -regex '^Foo' -move
+! exec sflit move -source a.go -sink b.go -regex '^Foo'
 stderr 'cannot move build-constrained declarations into sink with different build constraints'
 cmp a.go a_before.go
 cmp b.go b_before.go
@@ -13,25 +13,25 @@ cmp b.go b_before.go
 # Expect: non-zero exit, stderr identifies build constraint mismatch, files unchanged.
 cp unconstrained.go unconstrained_before.go
 cp sub/constrained_sink.go constrained_sink_before.go
-! exec sflit -source unconstrained.go -sink sub/constrained_sink.go -regex '^Baz'
+! exec sflit copy -source unconstrained.go -sink sub/constrained_sink.go -regex '^Baz'
 stderr 'cannot move declarations into sink with different build constraints'
 cmp unconstrained.go unconstrained_before.go
 cmp sub/constrained_sink.go constrained_sink_before.go
 
 # Matching build constraints into an existing sink are allowed.
-exec sflit -source src.go -sink sub/extra.go -regex '^Foo'
+exec sflit copy -source src.go -sink sub/extra.go -regex '^Foo'
 cmp sub/extra.go expected_extra.go
 
 # A NEW sink inherits the source's explicit //go:build lines instead of being
 # rejected: splitting a build-constrained file "just works".
-exec sflit -source src.go -sink sub/newsink.go -regex '^Foo' -move
+exec sflit move -source src.go -sink sub/newsink.go -regex '^Foo'
 cmp sub/newsink.go expected_newsink.go
 
 # Filename-implied constraints (_GOOS/_GOARCH/_test suffixes) must match: the
 # sink cannot be renamed, so moving from foo_linux.go into bar.go is rejected
 # even with no //go:build line anywhere.
 cp foo_linux.go foo_linux_before.go
-! exec sflit -source foo_linux.go -sink sub/bar.go -regex '^Ping' -move
+! exec sflit move -source foo_linux.go -sink sub/bar.go -regex '^Ping'
 stderr 'filename-implied build constraints'
 cmp foo_linux.go foo_linux_before.go
 

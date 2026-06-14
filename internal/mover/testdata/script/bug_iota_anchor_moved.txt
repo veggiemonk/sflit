@@ -1,7 +1,7 @@
 # Moving only the iota anchor (the spec carrying `= iota`) is rejected.
 # Users must move the whole iota block or refactor it manually.
 
-! exec sflit -source big.go -sink small.go -regex '^KindUnknown$' -move
+! exec sflit move -source big.go -sink small.go -regex '^KindUnknown$'
 stderr 'cannot narrow iota const block'
 cmp big.go expected_big.go
 ! exists small.go

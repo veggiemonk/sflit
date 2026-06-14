@@ -17,7 +17,7 @@ type keyMode struct {
 	skipBlank bool
 }
 
-// selectorKeyMode is the published -plan/-analyze selector vocabulary and
+// selectorKeyMode is the published plan/analyze selector vocabulary and
 // golden contract: prefixed names, blank "_" kept.
 var selectorKeyMode = keyMode{prefix: true, skipBlank: false}
 
@@ -185,7 +185,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 	}
 	if !op.Move && same {
 		return fmt.Errorf(
-			"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use -move to move them, or copy into a different directory",
+			"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use the move command, or copy into a different directory",
 			op.SrcPath,
 			op.SinkPath,
 		)

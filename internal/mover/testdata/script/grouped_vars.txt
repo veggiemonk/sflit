@@ -1,7 +1,7 @@
 # Grouped var/const decls split cleanly: matching specs move, siblings
 # stay behind. Multi-name specs (`var a, b = …`) split name-by-name
 # so sibling names keep their original types/values.
-exec sflit -source big.go -sink small.go -regex '^Matched' -move
+exec sflit move -source big.go -sink small.go -regex '^Matched'
 cmp small.go expected_small.go
 cmp big.go expected_big.go
 

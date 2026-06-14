@@ -1,4 +1,4 @@
-// planrun.go — owns the batch (-plan) entry points and plan-specific
+// planrun.go — owns the batch (plan command) entry points and plan-specific
 // validation: runPlan / runPlanDryRun lower a Plan to []splitInput and route
 // through the shared runSplit pipeline (split.go); the validatePlan* helpers
 // enforce the path-level guarantees a plan adds over single-shot. Single-shot

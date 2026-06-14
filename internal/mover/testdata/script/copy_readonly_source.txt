@@ -5,7 +5,7 @@
 [GOOS:windows] skip 'read-only directory bits do not block file creation on windows'
 [root] skip 'root creates through permission bits'
 chmod 0555 ro
-exec sflit -source ro/big.go -sink sub/small.go -regex '^Filter'
+exec sflit copy -source ro/big.go -sink sub/small.go -regex '^Filter'
 cmp sub/small.go expected_small.go
 cmp ro/big.go expected_big.go
 

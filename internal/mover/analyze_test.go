@@ -537,7 +537,7 @@ func TestRunCLI_Analyze(t *testing.T) {
 
 	t.Run("success", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze", path}, nil, &stdout, &stderr); code != 0 {
+		if code := RunCLI([]string{"analyze", path}, nil, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
 		}
 		if !strings.HasPrefix(stdout.String(), "# analyze app.go") {
@@ -545,19 +545,19 @@ func TestRunCLI_Analyze(t *testing.T) {
 		}
 	})
 
-	t.Run("equals form", func(t *testing.T) {
+	t.Run("json flag after target", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze=" + path}, nil, &stdout, &stderr); code != 0 {
+		if code := RunCLI([]string{"analyze", path, "-json"}, nil, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
 		}
-		if !strings.HasPrefix(stdout.String(), "# analyze app.go") {
-			t.Errorf("-analyze=<file> stdout = %q", stdout.String())
+		if !strings.HasPrefix(stdout.String(), "{") {
+			t.Errorf("analyze <file> -json stdout = %q", stdout.String())
 		}
 	})
 
 	t.Run("missing target", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze"}, nil, &stdout, &stderr); code != 2 {
+		if code := RunCLI([]string{"analyze"}, nil, &stdout, &stderr); code != 2 {
 			t.Fatalf("exit %d, want 2", code)
 		}
 	})
@@ -565,7 +565,7 @@ func TestRunCLI_Analyze(t *testing.T) {
 	t.Run("missing file", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := RunCLI(
-			[]string{"-analyze", filepath.Join(dir, "nope.go")},
+			[]string{"analyze", filepath.Join(dir, "nope.go")},
 			nil,
 			&stdout,
 			&stderr,
@@ -576,7 +576,7 @@ func TestRunCLI_Analyze(t *testing.T) {
 
 	t.Run("directory is package mode", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze", dir}, nil, &stdout, &stderr); code != 0 {
+		if code := RunCLI([]string{"analyze", dir}, nil, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d, want 0; stderr:\n%s", code, stderr.String())
 		}
 		if !strings.HasPrefix(stdout.String(), "# analyze "+dir+"\n") {

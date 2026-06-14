@@ -4,11 +4,11 @@
 # to save it accidentally) silently vanishes while the run exits 0.
 # Expect: non-zero exit in both modes, error naming the file, source unchanged.
 cp a.go a_before.go
-! exec sflit -source a.go -sink a.go -regex '^_$' -move
+! exec sflit move -source a.go -sink a.go -regex '^_$'
 stderr 'source a.go and sink a.go are the same file'
 cmp a.go a_before.go
 
-! exec sflit -source a.go -sink a.go -regex '^_$'
+! exec sflit copy -source a.go -sink a.go -regex '^_$'
 stderr 'source a.go and sink a.go are the same file'
 cmp a.go a_before.go
 

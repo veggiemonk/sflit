@@ -1,8 +1,11 @@
-# --tool-schema prints JSON tool definition to stdout and exits 0.
-exec sflit --tool-schema
+# schema prints the JSON tool definition to stdout and exits 0.
+exec sflit schema
 stdout '"name":\s*"sflit"'
-stdout '"parameters"'
-stdout '"examples"'
+stdout '"commands"'
+stdout '"move"'
+stdout '"copy"'
+stdout '"analyze"'
+stdout '"plan"'
 stdout '"exit_codes"'
-stdout '"selection_rules"'
+stdout '"blocked_splits"'
 stdout '"description"'

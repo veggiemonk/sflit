@@ -2,7 +2,7 @@
 
 # Human-readable preview (no -json): a header, one line per sink with the
 # declarations it would receive, and the remaining-declaration count.
-exec sflit -plan plan.json -dry-run
+exec sflit plan plan.json -dry-run
 stdout 'DRY RUN — no files written'
 stdout 'source: big.go \(move: true\)'
 stdout '→ a.go'
@@ -13,7 +13,7 @@ stdout 'declarations remaining in source: 1'
 cmp big.go big.go.orig
 
 # Same dry run with -json emits the structured preview (the run's result shape).
-exec sflit -plan plan.json -dry-run -json
+exec sflit plan plan.json -dry-run -json
 stdout '"sink": "a.go"'
 stdout '"matched":'
 stdout '"FilterA"'
@@ -22,13 +22,17 @@ stdout '"declarations_remaining": 1'
 
 # A dry run still reports validation errors (and writes nothing): an unknown
 # key is the same exit-1 operation error as a real run.
-! exec sflit -plan badkey.json -dry-run
+! exec sflit plan badkey.json -dry-run
 stderr 'unknown key "Nope"'
 ! exists a.go
 
-# -dry-run without -plan is a usage error (exit 2): it has no single-shot meaning.
-! exec sflit -source big.go -sink a.go -regex '^FilterA$' -dry-run
-stderr '-dry-run requires -plan'
+# move and copy support -dry-run too: a single-shot split lowers to a 1-entry
+# plan and reuses this preview path (ADR-0002 "single-shot is N=1"). Writes nothing.
+exec sflit move -source big.go -sink a.go -regex '^FilterA$' -dry-run
+stdout 'DRY RUN — no files written'
+stdout 'FilterA'
+! exists a.go
+cmp big.go big.go.orig
 
 -- big.go --
 package p

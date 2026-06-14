@@ -27,7 +27,7 @@ func TestRunCLI_JSONEncodeFailureSurfaces(t *testing.T) {
 	t.Run("success path", func(t *testing.T) {
 		var stderr bytes.Buffer
 		code := RunCLI(
-			[]string{"-source", "big.go", "-sink", "filter.go", "-regex", "^Filter", "-move", "-json"},
+			[]string{"move", "-source", "big.go", "-sink", "filter.go", "-regex", "^Filter", "-json"},
 			nil,
 			errWriter{},
 			&stderr,
@@ -44,7 +44,7 @@ func TestRunCLI_JSONEncodeFailureSurfaces(t *testing.T) {
 	t.Run("failure path falls back to stderr", func(t *testing.T) {
 		var stderr bytes.Buffer
 		code := RunCLI(
-			[]string{"-source", "big.go", "-sink", "filter.go", "-regex", "^NoMatch", "-json"},
+			[]string{"move", "-source", "big.go", "-sink", "filter.go", "-regex", "^NoMatch", "-json"},
 			nil,
 			errWriter{},
 			&stderr,

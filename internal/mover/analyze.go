@@ -12,25 +12,6 @@ import (
 	"strings"
 )
 
-// analyzeArg recognises the -analyze invocation in args[0]. Done before flag
-// parsing because the equals form would otherwise reach the move-mode flag set
-// as an undefined flag and dump the wrong help.
-func analyzeArg(args []string) (eqTarget string, rest []string, ok bool) {
-	if len(args) == 0 {
-		return "", nil, false
-	}
-	if t, found := strings.CutPrefix(args[0], "-analyze="); found {
-		return t, args[1:], true
-	}
-	if t, found := strings.CutPrefix(args[0], "--analyze="); found {
-		return t, args[1:], true
-	}
-	if args[0] == "-analyze" || args[0] == "--analyze" {
-		return "", args[1:], true
-	}
-	return "", nil, false
-}
-
 func analyzeTarget(target string) (string, error) {
 	info, err := os.Stat(filepath.Clean(target))
 	if err != nil {

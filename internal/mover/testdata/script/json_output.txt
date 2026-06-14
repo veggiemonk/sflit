@@ -1,5 +1,5 @@
 # -json prints structured JSON to stdout on success.
-exec sflit -source big.go -sink small.go -regex '^Filter' -move -json
+exec sflit move -source big.go -sink small.go -regex '^Filter' -json
 stdout '"source":'
 stdout '"sink":'
 stdout '"move": true'
@@ -10,14 +10,14 @@ stdout '"attempts": 1'
 cmp small.go expected_small.go
 
 # -json prints a structured error object to stdout on failure (not stderr).
-! exec sflit -source big.go -sink small.go -regex '^NoMatch' -json
+! exec sflit copy -source big.go -sink small.go -regex '^NoMatch' -json
 ! stderr '.'
 stdout '"error": "no declarations matched in big.go for -regex \\"\^NoMatch\\""'
 stdout '"kind": "no_match"'
 stdout '"attempts": 1'
 
 # Without -json the failure still goes to stderr as a plain line.
-! exec sflit -source big.go -sink small.go -regex '^NoMatch'
+! exec sflit copy -source big.go -sink small.go -regex '^NoMatch'
 ! stdout '.'
 stderr 'no declarations matched in big.go for -regex "\^NoMatch"'
 

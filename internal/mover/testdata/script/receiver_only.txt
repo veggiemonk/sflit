@@ -1,5 +1,5 @@
 # Move a type and all its methods to a new sink file.
-exec sflit -source big.go -sink my_struct.go -receiver MyStruct -move
+exec sflit move -source big.go -sink my_struct.go -receiver MyStruct
 cmp my_struct.go expected_sink.go
 cmp big.go expected_src.go
 

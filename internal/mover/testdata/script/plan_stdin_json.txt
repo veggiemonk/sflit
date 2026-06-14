@@ -1,6 +1,6 @@
 # A plan read from stdin (-plan -), with -json reporting per-entry matches.
 stdin plan.json
-exec sflit -plan - -json
+exec sflit plan - -json
 stdout '"source": "big.go"'
 stdout '"move": true'
 stdout '"declarations_remaining": 1'
