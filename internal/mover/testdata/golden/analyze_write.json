@@ -65,6 +65,7 @@
         "foldKey"
       ],
       "uses": [
+        "slices",
         "fmt"
       ],
       "start": 67,

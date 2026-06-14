@@ -110,27 +110,34 @@ Examples:
   sflit -source small.go -regex '^Filter' -sink big.go -move
 
 Analyze (read-only structural map for split planning):
-  sflit -analyze <file.go>
-      Print a go-api-style Markdown map of the file to stdout and exit.
-      Read-only: no locks, no commit, AST only. One line per top-level
-      declaration (exported AND unexported) carrying its @start,end line
-      span, the package-level names it references (refs:, the cohesion
-      signal for clustering), and the imports it uses (uses:, advisory).
-      Followed by a Receivers list, a Constraints list of move-blocking
-      hazards (iota const blocks, init functions, file build constraints),
-      and a Cycles list of mutually-recursive declarations. Every signature
-      round-trips to a selector key (strip receiver *, drop params), so the
-      map's lines name the declarations directly. refs/uses are resolved
-      syntactically (no type checker): a shadowing local can mis-edge, and
-      only bare names and receiver-self method calls resolve, so cross-type
-      method cycles may be under-reported. They inform clustering, not
-      correctness. Currently a single .go file only; directory/package mode
-      is planned.
+  sflit -analyze <file.go|dir>
+      Print a go-api-style Markdown map to stdout and exit. Read-only: no
+      locks, no commit, AST only. One line per top-level declaration
+      (exported AND unexported) carrying its @start,end line span, the
+      package-level names it references (refs:, the cohesion signal for
+      clustering), and the imports it uses (uses:, advisory). Followed by a
+      Receivers list, a Constraints list of move-blocking hazards (iota const
+      blocks, init functions, file build constraints), and a Cycles list of
+      mutually-recursive declarations. Every signature round-trips to a
+      selector key (strip receiver *, drop params), so the map's lines name
+      the declarations directly. refs/uses are resolved syntactically (no
+      type checker): a shadowing local can mis-edge, and only bare names and
+      receiver-self method calls resolve, so cross-type method cycles may be
+      under-reported. They inform clustering, not correctness.
 
-      Add -json (sflit -analyze <file.go> -json) for the same map as
+      A directory target is package mode: one map over the package's non-test
+      .go files (test files are excluded; a directory holding more than one
+      package is a usage error). Declarations are grouped under a per-file
+      ### subsection and keep their file prefix, so refs: resolve package-wide
+      and each constraint names the file that carries it. A single .go file
+      is single-file mode (no subsections, one file in the header).
+
+      Add -json (sflit -analyze <file.go|dir> -json) for the same map as
       machine-readable JSON — declarations with their exact declKeys,
       receivers, constraints, and cycles — so tooling can build a -plan
-      without hand-transcribing names from the Markdown.
+      without hand-transcribing names from the Markdown. In package mode each
+      declaration and constraint carries a "file" field; top-level "file" is
+      the analyzed directory.
 
 Batch plan (apply N splits from one source in one atomic commit):
   sflit -plan <file.json>   (or: sflit -plan -   to read from stdin)

@@ -160,7 +160,7 @@ func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) 
 			target, targetSet = a, true
 		}
 		if !targetSet || badArg {
-			_, _ = fmt.Fprintln(stderr, "sflit: usage: sflit -analyze <file.go> [-json]")
+			_, _ = fmt.Fprintln(stderr, "sflit: usage: sflit -analyze <file.go|dir> [-json]")
 			return 2
 		}
 		analyze := analyzeTarget

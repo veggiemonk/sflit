@@ -574,13 +574,16 @@ func TestRunCLI_Analyze(t *testing.T) {
 		}
 	})
 
-	t.Run("directory is usage error", func(t *testing.T) {
+	t.Run("directory is package mode", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze", dir}, nil, &stdout, &stderr); code != 2 {
-			t.Fatalf("exit %d, want 2; stderr:\n%s", code, stderr.String())
+		if code := RunCLI([]string{"-analyze", dir}, nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d, want 0; stderr:\n%s", code, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "package (directory) mode is not yet implemented") {
-			t.Errorf("stderr = %q", stderr.String())
+		if !strings.HasPrefix(stdout.String(), "# analyze "+dir+"\n") {
+			t.Errorf("stdout = %q", stdout.String())
+		}
+		if !strings.Contains(stdout.String(), "demo — 1 files,") {
+			t.Errorf("package header missing file count: %q", stdout.String())
 		}
 	})
 }

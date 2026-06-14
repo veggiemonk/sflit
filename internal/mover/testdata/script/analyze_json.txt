@@ -23,7 +23,7 @@ stdout '"package": "demo"'
 
 # A bad trailing token (not -json) is a usage error (exit 2).
 ! exec sflit -analyze app.go -bogus
-stderr 'usage: sflit -analyze <file.go> \[-json\]'
+stderr 'usage: sflit -analyze <file'
 
 # -json may also precede the target (flag-before-positional ordering).
 exec sflit -analyze -json app.go
@@ -32,12 +32,21 @@ stdout '"package": "demo"'
 # -json with the target omitted is a usage error (exit 2), not a "no such
 # file -json" operation error — the flag must not be swallowed as the target.
 ! exec sflit -analyze -json
-stderr 'usage: sflit -analyze <file.go> \[-json\]'
+stderr 'usage: sflit -analyze <file'
 
-# A directory with -json is still the not-yet-implemented usage error.
+# A directory with -json is package (directory) mode: top-level "file" is the
+# target, each declaration carries its own source-file basename.
 mkdir sub
-! exec sflit -analyze sub -json
-stderr 'package \(directory\) mode is not yet implemented'
+cp app.go sub/app.go
+exec sflit -analyze sub -json
+stdout '"package": "demo"'
+stdout '"file": "sub"'
+stdout '"file": "app.go"'
+
+# An empty directory (no non-test .go files) is a usage error (exit 2).
+mkdir empty
+! exec sflit -analyze empty -json
+stderr 'no non-test \.go files'
 
 -- app.go --
 package demo

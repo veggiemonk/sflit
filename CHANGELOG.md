@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sflit -analyze <dir>` package (directory) mode (ADR-0003). A directory
+  target now renders one structural map over the package's non-test `.go`
+  files instead of a usage error. Declarations are grouped under a per-file
+  `### <file>` subsection (keeping their `file,` prefix), `refs:` resolve
+  package-wide so cross-file cohesion edges and cycles surface, and each
+  `Constraints` entry names the file that carries it. Test files are excluded;
+  a directory holding more than one package is a usage error (exit 2). `-json`
+  adds a `file` field to each declaration and constraint, with top-level
+  `file` set to the analyzed directory. Single-`.go`-file mode is unchanged.
+
 ### Fixed
 
 - A broken stdout pipe or encode failure while writing `-json` output is no

@@ -33,20 +33,40 @@ stdout '# analyze app.go'
 
 # Extra positional after the target is a usage error (exit 2).
 ! exec sflit -analyze app.go extra.go
-stderr 'usage: sflit -analyze <file.go>'
+stderr 'usage: sflit -analyze <file'
 
 # Missing target is a usage error (exit 2).
 ! exec sflit -analyze
-stderr 'usage: sflit -analyze <file.go>'
+stderr 'usage: sflit -analyze <file'
 
 # A missing file is an operation error (exit 1), not a usage error.
 ! exec sflit -analyze nope.go
 stderr 'analyze nope.go'
 
-# A directory target is a usage error: package mode is not yet implemented.
+# A directory target is package (directory) mode: one map over the package's
+# non-test files, with per-file ### subsections and the file prefix retained.
 mkdir sub
-! exec sflit -analyze sub
-stderr 'package \(directory\) mode is not yet implemented'
+cp app.go sub/app.go
+exec sflit -analyze sub
+stdout '# analyze sub'
+stdout 'demo — 1 files, \d+ lines'
+stdout '### app.go'
+stdout 'app.go, type App struct  @\d+,\d+'
+
+# An empty directory (no non-test .go files) is a usage error (exit 2).
+mkdir empty
+! exec sflit -analyze empty
+stderr 'no non-test \.go files'
+
+# A directory of two different packages is a usage error (exit 2).
+mkdir two
+cp app.go two/a.go
+exec sflit -analyze two   # one package: fine
+mkdir two2
+cp app.go two2/a.go
+cp mainpkg.go two2/b.go
+! exec sflit -analyze two2
+stderr 'multiple packages'
 
 -- app.go --
 //go:build linux
@@ -83,6 +103,10 @@ const (
 )
 
 func init() { fmt.Println(prefix) }
+-- mainpkg.go --
+package main
+
+func main() {}
 -- app.go.orig --
 //go:build linux
 

@@ -1,0 +1,172 @@
+{
+  "receivers": {
+    "App": [
+      "Init",
+      "greet"
+    ]
+  },
+  "file": ".",
+  "package": "demo",
+  "declarations": [
+    {
+      "key": "type App",
+      "kind": "type",
+      "name": "App",
+      "file": "model.go",
+      "refs": [
+        "Store"
+      ],
+      "start": 5,
+      "end": 7,
+      "exported": true
+    },
+    {
+      "key": "App.Init",
+      "kind": "method",
+      "name": "Init",
+      "receiver": "App",
+      "file": "model.go",
+      "refs": [
+        "App.greet"
+      ],
+      "start": 9,
+      "end": 9,
+      "exported": true
+    },
+    {
+      "key": "App.greet",
+      "kind": "method",
+      "name": "greet",
+      "receiver": "App",
+      "file": "model.go",
+      "uses": [
+        "fmt"
+      ],
+      "start": 11,
+      "end": 11,
+      "exported": false
+    },
+    {
+      "key": "newApp",
+      "kind": "func",
+      "name": "newApp",
+      "file": "model.go",
+      "refs": [
+        "Store",
+        "App"
+      ],
+      "start": 13,
+      "end": 13,
+      "exported": false
+    },
+    {
+      "key": "alpha",
+      "kind": "func",
+      "name": "alpha",
+      "file": "model.go",
+      "refs": [
+        "beta"
+      ],
+      "start": 15,
+      "end": 15,
+      "exported": false
+    },
+    {
+      "key": "type Store",
+      "kind": "type",
+      "name": "Store",
+      "file": "store.go",
+      "start": 7,
+      "end": 7,
+      "exported": true
+    },
+    {
+      "key": "beta",
+      "kind": "func",
+      "name": "beta",
+      "file": "store.go",
+      "refs": [
+        "alpha"
+      ],
+      "start": 9,
+      "end": 9,
+      "exported": false
+    },
+    {
+      "key": "var prefix",
+      "kind": "var",
+      "name": "prefix",
+      "file": "store.go",
+      "uses": [
+        "strings"
+      ],
+      "start": 11,
+      "end": 11,
+      "exported": false
+    },
+    {
+      "key": "const A",
+      "kind": "const",
+      "name": "A",
+      "file": "store.go",
+      "start": 14,
+      "end": 14,
+      "exported": true
+    },
+    {
+      "key": "const B",
+      "kind": "const",
+      "name": "B",
+      "file": "store.go",
+      "start": 15,
+      "end": 15,
+      "exported": true
+    },
+    {
+      "key": "init",
+      "kind": "func",
+      "name": "init",
+      "file": "store.go",
+      "refs": [
+        "prefix"
+      ],
+      "start": 18,
+      "end": 18,
+      "exported": false
+    }
+  ],
+  "constraints": [
+    {
+      "kind": "iota",
+      "file": "store.go",
+      "names": [
+        "A",
+        "B"
+      ],
+      "start": 13,
+      "end": 16
+    },
+    {
+      "kind": "init",
+      "file": "store.go",
+      "names": [
+        "init"
+      ],
+      "start": 18,
+      "end": 18
+    },
+    {
+      "kind": "build",
+      "text": "//go:build linux",
+      "file": "store.go",
+      "start": 1
+    }
+  ],
+  "cycles": [
+    [
+      "alpha",
+      "beta"
+    ]
+  ],
+  "lines": 33
+}

@@ -25,11 +25,13 @@ type analyzeJSON struct {
 
 // analyzeDecl is one Declarations entry. Key is byte-identical to the
 // declKey/-plan selector vocabulary (e.g. "type commitEntry", "var errConflict").
+// File is the source-file basename, emitted only in package (directory) mode.
 type analyzeDecl struct {
 	Key      string   `json:"key"`
 	Kind     string   `json:"kind"`
 	Name     string   `json:"name"`
 	Receiver string   `json:"receiver,omitempty"`
+	File     string   `json:"file,omitempty"`
 	Refs     []string `json:"refs,omitempty"`
 	Uses     []string `json:"uses,omitempty"`
 	Start    int      `json:"start"`
@@ -39,10 +41,12 @@ type analyzeDecl struct {
 
 // analyzeConstraint is one Constraints entry. Kind is "iota", "init", or
 // "build"; Names carries the identifier(s); Text carries the raw build-constraint
-// directive for kind=="build".
+// directive for kind=="build". File is the source-file basename, emitted only in
+// package (directory) mode.
 type analyzeConstraint struct {
 	Kind  string   `json:"kind"`
 	Text  string   `json:"text,omitempty"`
+	File  string   `json:"file,omitempty"`
 	Names []string `json:"names,omitempty"`
 	Start int      `json:"start"`
 	End   int      `json:"end,omitempty"`
@@ -56,10 +60,7 @@ func analyzeTargetJSON(target string) (string, error) {
 		return "", fmt.Errorf("analyze %s: %w", target, err)
 	}
 	if info.IsDir() {
-		return "", usageError(fmt.Errorf(
-			"analyze %s: package (directory) mode is not yet implemented; pass a single .go file",
-			target,
-		))
+		return analyzePkgJSON(target)
 	}
 	return analyzeFileJSON(target)
 }
@@ -79,7 +80,7 @@ func analyzeFileJSON(path string) (string, error) {
 
 func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) analyzeJSON {
 	facts := collectFacts(file)
-	df := collectDeclFacts(fset, file, facts)
+	df := collectDeclFacts(fset, file, facts, fileName)
 
 	decls := make([]analyzeDecl, len(df.decls))
 	for i := range df.decls {
@@ -110,15 +111,17 @@ func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) anal
 		Lines:        fset.File(file.Pos()).LineCount(),
 		Declarations: decls,
 		Receivers:    receiversMap,
-		Constraints:  collectConstraints(fset, file),
+		Constraints:  collectConstraints(fset, file, ""),
 		Cycles:       buildCyclesJSON(df.decls),
 	}
 }
 
 // collectConstraints extracts move-blocking constraints in source-category
 // order — iota blocks, then init functions, then file-level build constraints.
-// The single walk both renderers project from, so neither can drift.
-func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint {
+// The single walk both renderers project from, so neither can drift. fileName
+// is stamped on each constraint in package mode (and left "" in single-file
+// mode, where the whole map is one file).
+func collectConstraints(fset *token.FileSet, file *ast.File, fileName string) []analyzeConstraint {
 	var out []analyzeConstraint
 
 	for _, d := range file.Decls {
@@ -128,6 +131,7 @@ func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint
 		}
 		out = append(out, analyzeConstraint{
 			Kind:  "iota",
+			File:  fileName,
 			Names: genDeclValueNames(gd),
 			Start: fset.Position(gd.Pos()).Line,
 			End:   fset.Position(gd.End()).Line,
@@ -141,6 +145,7 @@ func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint
 		}
 		out = append(out, analyzeConstraint{
 			Kind:  "init",
+			File:  fileName,
 			Names: []string{"init"},
 			Start: fset.Position(fn.Pos()).Line,
 			End:   fset.Position(fn.End()).Line,
@@ -150,6 +155,7 @@ func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint
 	for c := range buildConstraintComments(file) {
 		out = append(out, analyzeConstraint{
 			Kind:  "build",
+			File:  fileName,
 			Text:  strings.TrimSpace(c.Text),
 			Start: fset.Position(c.Pos()).Line,
 		})
