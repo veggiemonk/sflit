@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/build/constraint"
 	"iter"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -38,6 +40,89 @@ func buildConstraintLinesFromAST(file *ast.File) []string {
 		lines = append(lines, strings.TrimSpace(comment.Text))
 	}
 	return lines
+}
+
+// filenameImpliedConstraints returns the build constraints a Go filename
+// implies through its _GOOS / _GOARCH / _test suffixes — the constraints Go's
+// build system derives from the name alone, with no //go:build line. The
+// returned tokens are sorted so two filenames compare as sets.
+//
+// It mirrors go/build's goodOSArchFile filename grammar (name_GOOS,
+// name_GOARCH, name_GOOS_GOARCH, each optionally _test), matching the trailing
+// components against the known OS/arch tables below. validateBuildConstraints
+// uses it to reject moving a file-name-constrained declaration into a sink
+// whose name implies a different constraint set — a hole the //go:build-line
+// check alone misses, since the sink cannot be renamed to carry the suffix.
+func filenameImpliedConstraints(path string) []string {
+	name := filepath.Base(path)
+	name, _, _ = strings.Cut(name, ".") // drop .go (and anything after the first dot)
+	parts := strings.Split(name, "_")
+	var tags []string
+	if n := len(parts); n > 0 && parts[n-1] == "test" {
+		tags = append(tags, "test")
+		parts = parts[:n-1]
+	}
+	switch n := len(parts); {
+	case n >= 2 && knownOS[parts[n-2]] && knownArch[parts[n-1]]:
+		tags = append(tags, parts[n-2], parts[n-1])
+	case n >= 1 && (knownOS[parts[n-1]] || knownArch[parts[n-1]]):
+		tags = append(tags, parts[n-1])
+	}
+	slices.Sort(tags)
+	return tags
+}
+
+// knownOS and knownArch are the GOOS/GOARCH values Go recognizes in filename
+// suffixes. Copied from the Go standard library's internal/syslist
+// (BSD-licensed, © The Go Authors) because the tables are unexported there; the
+// list is append-only by Go's own contract ("Do not remove from this list, as
+// it is used for filename matching"), so a verbatim copy stays correct.
+var knownOS = map[string]bool{
+	"aix":       true,
+	"android":   true,
+	"darwin":    true,
+	"dragonfly": true,
+	"freebsd":   true,
+	"hurd":      true,
+	"illumos":   true,
+	"ios":       true,
+	"js":        true,
+	"linux":     true,
+	"nacl":      true,
+	"netbsd":    true,
+	"openbsd":   true,
+	"plan9":     true,
+	"solaris":   true,
+	"wasip1":    true,
+	"windows":   true,
+	"zos":       true,
+}
+
+var knownArch = map[string]bool{
+	"386":         true,
+	"amd64":       true,
+	"amd64p32":    true,
+	"arm":         true,
+	"armbe":       true,
+	"arm64":       true,
+	"arm64be":     true,
+	"loong64":     true,
+	"mips":        true,
+	"mipsle":      true,
+	"mips64":      true,
+	"mips64le":    true,
+	"mips64p32":   true,
+	"mips64p32le": true,
+	"ppc":         true,
+	"ppc64":       true,
+	"ppc64le":     true,
+	"riscv":       true,
+	"riscv64":     true,
+	"s390":        true,
+	"s390x":       true,
+	"sparc":       true,
+	"sparc64":     true,
+	"wasm":        true,
 }
 
 func sameStringSlice(a, b []string) bool {

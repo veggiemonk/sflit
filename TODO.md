@@ -51,14 +51,6 @@ Entry format:
 - **Why deferred:** quality-only; not part of the 2026-06-14 mover-cleanup scope.
 - **Acceptance:** one authoritative source for the blocked-splits/analyze prose, with `-h`, `--tool-schema`, and the analyze output derived from it; existing help/schema tests stay green.
 
-## New sink could inherit the source's build constraints instead of rejecting
-
-- **Kind:** deferred improvement (decided: inherit + suffix check).
-- **Decision (2026-06-12):** new sinks inherit the source's explicit `//go:build` lines and the rejection branch only fires for existing sinks. Additionally close the pre-existing silent hole: validate filename-implied constraints (`_linux`, `_arm64`, `_test` suffixes) are compatible between source and sink — `foo_linux.go` (no explicit line) → `bar.go` must be rejected, for both new and existing sinks. Behavior change is the backward-compatible direction (rejection → success); help/schema/CHANGELOG updated, golden refreshed.
-- **Context:** `validateBuildConstraints` rejects moving from a build-constrained source into a *new* sink ("new sink without matching constraints"), pinned by `TestValidate_NewSinkRejectsBuildConstrainedSource`. But sflit writes the new sink from scratch — it could copy the source's `//go:build` lines into it and proceed, which is almost always what the user wants when splitting a `_linux.go` file.
-- **Why deferred:** behavior change to a released rejection; interacts with filename-implied constraints (`_linux.go`, `_test.go` suffixes) which the constraint-line copy would not cover. Surfaced while pinning the branch in the test-improvement batch; the pin records current behavior, not desired behavior.
-- **Acceptance:** new sinks receive the source's constraint lines, the rejection branch only fires for existing sinks, filename-implied constraint mismatches are rejected with a red test per direction, help/schema/CHANGELOG updated, golden refreshed.
-
 ## Remaining findings from the 2026-06 multi-agent quality review
 
 - **Kind:** deferred improvement (explicitly scoped out of the agreed fix sequence — "only if the user asks / time permits").

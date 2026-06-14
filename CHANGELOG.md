@@ -95,6 +95,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Splits into a sink that imports a different path under an alias the
   source also uses are now rejected; the carried named import would have
   declared the alias twice and the sink would not compile.
+- A new sink now inherits the source's explicit `//go:build` lines instead
+  of being rejected, so splitting a build-constrained file (e.g. carving
+  declarations out of a `//go:build linux` file into a brand-new sink) just
+  works; the rendered sink carries the constraint lines. An existing sink
+  still must already carry identical lines. Additionally, filename-implied
+  constraints (`_GOOS`/`_GOARCH`/`_test` suffixes) are now validated on both
+  filenames — the sink cannot be renamed — so moving from `foo_linux.go`
+  into `bar.go` is rejected for new and existing sinks alike, closing a
+  previously silent hole where a name-derived constraint was ignored.
 
 ### Changed
 

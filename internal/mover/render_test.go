@@ -31,6 +31,29 @@ func Bar() {}
 	}
 }
 
+// TestRender_NewSinkInheritsBuildConstraint pins the carry side of the decided
+// behavior change: a new sink rendered from a build-constrained source receives
+// the source's //go:build line, placed before the package clause.
+func TestRender_NewSinkInheritsBuildConstraint(t *testing.T) {
+	fset, src := mustParse(t, "//go:build linux\n\npackage p\n\nfunc Foo() {}\nfunc Bar() {}\n")
+	ms, _ := selectDecls(src, Config{Regex: "^Foo", Move: true})
+	ex := extractMatches(fset, src, ms)
+	op := buildRenderOp(fset, nil, "src_linux.go", "sink_linux.go", src, nil, ex, true)
+	_, sinkBytes, err := renderFiles(op)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	got := string(sinkBytes)
+	if !strings.Contains(got, "//go:build linux") {
+		t.Fatalf("new sink missing inherited build constraint:\n%s", got)
+	}
+	constraintIdx := strings.Index(got, "//go:build linux")
+	pkgIdx := strings.Index(got, "package p")
+	if constraintIdx < 0 || pkgIdx < 0 || constraintIdx > pkgIdx {
+		t.Fatalf("build constraint must precede the package clause:\n%s", got)
+	}
+}
+
 func TestStripPackageClause_StripsClause(t *testing.T) {
 	body, err := stripPackageClause([]byte("package p\n\nfunc Foo() {}\n"))
 	if err != nil {

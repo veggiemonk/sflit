@@ -425,17 +425,35 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	return nil
 }
 
+// validateBuildConstraints guards two independent constraint sources between
+// source and sink:
+//
+//   - Filename-implied constraints (_GOOS/_GOARCH/_test suffixes): the sink
+//     cannot be renamed to carry a suffix, so these must already match on both
+//     filenames — for new and existing sinks alike. A `foo_linux.go` →
+//     `bar.go` move is rejected even with no //go:build line in sight.
+//   - Explicit //go:build lines: a new sink inherits the source's lines
+//     (renderSink carries them in), so there is nothing to reject; an existing
+//     sink must already carry the identical lines.
 func validateBuildConstraints(op renderOp) error {
+	srcImplied := filenameImpliedConstraints(op.SrcPath)
+	sinkImplied := filenameImpliedConstraints(op.SinkPath)
+	if !sameStringSlice(srcImplied, sinkImplied) {
+		return fmt.Errorf(
+			"cannot %s declarations between files with different filename-implied build constraints: source %s implies %v but sink %s implies %v — rename the sink to carry the same _GOOS/_GOARCH/_test suffix",
+			op.opVerb(),
+			op.SrcPath,
+			srcImplied,
+			op.SinkPath,
+			sinkImplied,
+		)
+	}
+
 	srcConstraints := buildConstraintLinesFromAST(op.SrcFile)
 	if op.SinkIsNew {
-		if len(srcConstraints) == 0 {
-			return nil
-		}
-		return fmt.Errorf(
-			"cannot move build-constrained declarations into sink with different build constraints: new sink without matching constraints for source %s and sink %s",
-			op.SrcPath,
-			op.SinkPath,
-		)
+		// A new sink inherits the source's explicit //go:build lines
+		// (renderSink prepends them), so there is nothing to reject here.
+		return nil
 	}
 
 	sinkConstraints := buildConstraintLinesFromAST(op.OrigSink)

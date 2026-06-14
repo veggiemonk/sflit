@@ -12,7 +12,7 @@
     "narrowing a const block with implicit expressions (copy and move alike)",
     "narrowing a multi-name var/const spec unless values map one-to-one to names (copy and move alike)",
     "generated files, as source or as existing sink",
-    "moves between source and sink files with different or absent build constraints on either side",
+    "build-constraint mismatch: an EXISTING sink must carry the same explicit //go:build lines as the source (a NEW sink inherits them instead of being rejected), and the filename-implied constraints (_GOOS/_GOARCH/_test suffixes) must match on both filenames since the sink cannot be renamed — e.g. foo_linux.go into bar.go is rejected for new and existing sinks alike",
     "cgo files using import C, as source or as existing sink",
     "dot imports in source or sink files: they obscure dependencies and defeat collision detection",
     "declarations carrying //go:embed or //go:linkname moving or copying into a different directory (embed patterns are directory-relative; linkname binds a symbol of the source package); same-directory moves carry the required blank import into the sink",

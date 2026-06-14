@@ -43,8 +43,11 @@ Blocked splits (copy and move alike):
     a corresponding explicit value.
   - Generated files are rejected, as source or as existing sink: generated
     files should be changed at the generator source.
-  - Files with build constraints can only move into sinks with identical
-    build constraints.
+  - Build constraints must match. A new sink inherits the source's explicit
+    //go:build lines (so splitting a constrained file just works); an existing
+    sink must already carry identical lines. Filename-implied constraints
+    (_GOOS/_GOARCH/_test suffixes) must match on both filenames — the sink
+    cannot be renamed — so foo_linux.go into bar.go is rejected either way.
   - Files using cgo import "C" are rejected, as source or as existing
     sink: import "C" and its preamble are file-sensitive.
   - Dot imports are rejected in both source and sink: they obscure

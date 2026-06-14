@@ -2,6 +2,7 @@ package mover
 
 import (
 	"go/ast"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,18 +137,93 @@ func TestValidate_PackageMismatch(t *testing.T) {
 	}
 }
 
-func TestValidate_NewSinkRejectsBuildConstrainedSource(t *testing.T) {
+// TestValidate_NewSinkInheritsBuildConstrainedSource pins the decided behavior
+// change: a new sink inherits the source's explicit //go:build lines (rendering
+// carries them in) instead of being rejected. The rejection branch now fires
+// only for *existing* sinks whose constraints differ.
+func TestValidate_NewSinkInheritsBuildConstrainedSource(t *testing.T) {
 	fset, src := mustParse(t, "//go:build linux\n\npackage p\nfunc Foo(){}\n")
 	ms, _ := selectDecls(src, Config{Regex: "^Foo", Move: true})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, nil, ex, true)
-	err := validateRenderOp(op, nil, src)
-	if err == nil {
-		t.Fatal("want build constraint err, got nil")
+	if err := validateRenderOp(op, nil, src); err != nil {
+		t.Fatalf("new sink should inherit the source's build constraints, got %v", err)
 	}
-	want := "cannot move build-constrained declarations into sink with different build constraints: new sink without matching constraints for source src.go and sink sub/sink.go"
-	if err.Error() != want {
-		t.Fatalf("error = %q, want %q", err.Error(), want)
+}
+
+// TestValidate_FilenameImpliedConstraints covers the silent hole: a file's
+// build constraints can come from its _GOOS/_GOARCH/_test filename suffix, not
+// just a //go:build line. The sink filename is fixed (we cannot rename it), so
+// a filename-implied mismatch is rejected for both new and existing sinks, in
+// either direction.
+func TestValidate_FilenameImpliedConstraints(t *testing.T) {
+	const body = "package p\n\nfunc Foo(){}\n"
+	cases := []struct {
+		name     string
+		srcPath  string
+		sinkPath string
+		wantErr  string
+		newSink  bool
+	}{
+		{
+			name:     "constrained source into unconstrained new sink rejected",
+			srcPath:  "foo_linux.go",
+			sinkPath: "sub/bar.go",
+			newSink:  true,
+			wantErr:  "filename",
+		},
+		{
+			name:     "unconstrained source into constrained new sink rejected",
+			srcPath:  "foo.go",
+			sinkPath: "sub/bar_linux.go",
+			newSink:  true,
+			wantErr:  "filename",
+		},
+		{
+			name:     "matching filename constraints into new sink ok",
+			srcPath:  "foo_linux.go",
+			sinkPath: "sub/bar_linux.go",
+			newSink:  true,
+		},
+		{
+			name:     "constrained source into unconstrained existing sink rejected",
+			srcPath:  "foo_linux.go",
+			sinkPath: "sub/bar.go",
+			wantErr:  "filename",
+		},
+		{
+			name:     "test source into non-test sink rejected",
+			srcPath:  "foo_test.go",
+			sinkPath: "sub/bar.go",
+			newSink:  true,
+			wantErr:  "filename",
+		},
+		{
+			name:     "non-constraint suffix not treated as constraint",
+			srcPath:  "foo_handler.go",
+			sinkPath: "sub/bar.go",
+			newSink:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fset, src := mustParse(t, body)
+			ms, _ := selectDecls(src, Config{Regex: "^Foo", Move: true})
+			ex := extractMatches(fset, src, ms)
+			var sinkFset *token.FileSet
+			var sink *ast.File
+			if !tc.newSink {
+				sinkFset, sink = mustParse(t, "package p\n\nfunc Bar(){}\n")
+			}
+			op := buildRenderOp(fset, sinkFset, tc.srcPath, tc.sinkPath, src, sink, ex, true)
+			err := validateRenderOp(op, sink, src)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("want valid, got %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }
 

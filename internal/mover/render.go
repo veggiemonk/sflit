@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/printer"
 	"go/token"
+	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/imports"
@@ -66,6 +67,13 @@ func renderSink(op renderOp) ([]byte, error) {
 		if op.Header != "" {
 			combined = injectFileHeader(op.Header, combined)
 		}
+		// A new sink inherits the source's explicit //go:build lines (validation
+		// allows the move precisely because rendering carries them in). They go
+		// at the very top — above any file header — so gofmt reads them as
+		// file-level build constraints rather than a package doc comment.
+		if constraints := buildConstraintLinesFromAST(op.SrcFile); len(constraints) > 0 {
+			combined = prependBuildConstraints(constraints, combined)
+		}
 	} else {
 		existing, err := printNode(op.SinkFset, op.OrigSink)
 		if err != nil {
@@ -102,6 +110,18 @@ func injectFileHeader(header string, b []byte) []byte {
 		return b
 	}
 	prefix := []byte("// " + header + "\n\n")
+	out := make([]byte, 0, len(prefix)+len(b))
+	out = append(out, prefix...)
+	out = append(out, b...)
+	return out
+}
+
+// prependBuildConstraints inserts the given //go:build / "// +build" lines at
+// the top of the rendered bytes, followed by a blank line. goimports (gofmt)
+// then recognizes them as file-level build constraints and synchronizes the
+// two forms. Used only for new sinks, which inherit the source's constraints.
+func prependBuildConstraints(lines []string, b []byte) []byte {
+	prefix := []byte(strings.Join(lines, "\n") + "\n\n")
 	out := make([]byte, 0, len(prefix)+len(b))
 	out = append(out, prefix...)
 	out = append(out, b...)
