@@ -394,13 +394,16 @@ func declarationsSection(lines []declFact, subsections bool) string {
 		b.WriteString(l.sig)
 		fmt.Fprintf(&b, "  @%d,%d", l.startLn, l.endLn)
 		if len(l.uses) > 0 {
-			b.WriteString("  uses:" + strings.Join(l.uses, ","))
+			b.WriteString("  uses:")
+			b.WriteString(strings.Join(l.uses, ","))
 		}
 		if len(l.refs) > 0 {
-			b.WriteString("  refs:" + strings.Join(l.refs, ","))
+			b.WriteString("  refs:")
+			b.WriteString(strings.Join(l.refs, ","))
 		}
 		if len(l.iotaGroup) > 0 {
-			b.WriteString("  iota-group:" + strings.Join(l.iotaGroup, ","))
+			b.WriteString("  iota-group:")
+			b.WriteString(strings.Join(l.iotaGroup, ","))
 		}
 	}
 	return b.String()
@@ -478,7 +481,8 @@ func cyclesSection(lines []declFact) string {
 	var b strings.Builder
 	b.WriteString("## Cycles (cannot be separated)\n")
 	for _, comp := range comps {
-		b.WriteString("\n" + strings.Join(comp, " ↔ "))
+		b.WriteString("\n")
+		b.WriteString(strings.Join(comp, " ↔ "))
 	}
 	return b.String()
 }
@@ -488,18 +492,28 @@ func funcSignature(fset *token.FileSet, fn *ast.FuncDecl) string {
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
 		// Render the receiver type itself — e.g. Repo[T] — not the bare base,
 		// otherwise T is undeclared in the params.
-		b.WriteString("method (" + receiverString(fset, fn.Recv.List[0].Type) + ") " + fn.Name.Name)
+		b.WriteString("method (")
+		b.WriteString(receiverString(fset, fn.Recv.List[0].Type))
+		b.WriteString(") ")
+		b.WriteString(fn.Name.Name)
 	} else {
-		b.WriteString("func " + fn.Name.Name + typeParamsString(fset, fn.Type.TypeParams))
+		b.WriteString("func ")
+		b.WriteString(fn.Name.Name)
+		b.WriteString(typeParamsString(fset, fn.Type.TypeParams))
 	}
-	b.WriteString("(" + strings.Join(fieldTypes(fset, fn.Type.Params), ", ") + ")")
+	b.WriteString("(")
+	b.WriteString(strings.Join(fieldTypes(fset, fn.Type.Params), ", "))
+	b.WriteString(")")
 	results := fieldTypes(fset, fn.Type.Results)
 	switch len(results) {
 	case 0:
 	case 1:
-		b.WriteString(" " + results[0])
+		b.WriteString(" ")
+		b.WriteString(results[0])
 	default:
-		b.WriteString(" (" + strings.Join(results, ", ") + ")")
+		b.WriteString(" (")
+		b.WriteString(strings.Join(results, ", "))
+		b.WriteString(")")
 	}
 	return b.String()
 }
