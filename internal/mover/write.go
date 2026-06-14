@@ -120,22 +120,13 @@ func (c commit) checkInvariants() error {
 // differently-spelled paths (case or NFC/NFD) can name the same sidecar inode.
 // canonicalLockOrder sorts by the folded primary key (foldKey) so both
 // spellings sort to the same position relative to all other paths (no AB-BA
-// deadlock). Within a folded-equal run, lockAll probes each new path's sidecar
-// via os.SameFile against every
-// lock already held in that run; if the sidecar is the same file, the lock
-// is already held and the new path is skipped. The probe is race-free: only
-// the holder unlinks a sidecar, and we ARE the holder of the compared lock,
-// so its inode binding is stable. The probe fd is closed immediately
-// (never funlocked — that would unlink the shared sidecar under the held lock).
+// deadlock). Within a folded-equal run, lockAll skips a path whose sidecar is
+// already held under an aliased spelling (sidecarAlreadyHeld) — locking a second
+// fd on the same inode would self-deadlock.
 func (c commit) lockAll() (release func(), err error) {
 	paths, err := canonicalLockOrder(c.lockSnaps())
 	if err != nil {
 		return nil, err
-	}
-	type heldLock struct {
-		unlock func() error
-		info   fs.FileInfo
-		path   string
 	}
 	held := make([]heldLock, 0, len(paths))
 	release = func() {
@@ -144,33 +135,11 @@ func (c commit) lockAll() (release func(), err error) {
 		}
 	}
 	for i, p := range paths {
-		// Within a folded-equal run, check whether this path's sidecar is
-		// already held (a case- or normalization-aliased spelling of an
-		// earlier path). The comparison walks held, not paths: a skipped alias
-		// never enters held, so the two lists do not stay index-aligned.
-		if i > 0 && foldKey(p) == foldKey(paths[i-1]) {
-			lp := lockPath(p)
-			//nolint:gosec // probe for identity dedup; mode matches acquireFileLockInfo
-			probe, probeErr := os.OpenFile(filepath.Clean(lp), os.O_CREATE|os.O_RDONLY, 0o644)
-			if probeErr == nil {
-				probeInfo, statErr := probe.Stat()
-				_ = probe.Close() // never funlock — that would unlink the shared sidecar
-				if statErr == nil {
-					alreadyHeld := false
-					// The current folded-equal run is the tail of held: sorting
-					// groups folded-equal paths adjacently and held appends in
-					// acquisition order.
-					for k := len(held) - 1; k >= 0 && foldKey(held[k].path) == foldKey(p); k-- {
-						if os.SameFile(probeInfo, held[k].info) {
-							alreadyHeld = true
-							break
-						}
-					}
-					if alreadyHeld {
-						continue
-					}
-				}
-			}
+		// Within a folded-equal run (sorting groups aliased spellings adjacently),
+		// skip a path whose sidecar is already held under a case- or
+		// normalization-aliased spelling of an earlier path.
+		if i > 0 && foldKey(p) == foldKey(paths[i-1]) && sidecarAlreadyHeld(p, held) {
+			continue
 		}
 		unlock, info, lockErr := acquireFileLockInfo(p)
 		if lockErr != nil {

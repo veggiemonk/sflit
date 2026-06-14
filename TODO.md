@@ -30,16 +30,6 @@ Entry format:
 - **Decision (2026-06-12):** promote-first flow. A release script/make target verifies Unreleased is non-empty, promotes it to `vX.Y.Z — date`, commits, tags. CI extracts that version's section and passes it to goreleaser via `--release-notes` (commit-based changelog generation disabled); a CI guard fails the release when the tagged version has no CHANGELOG heading. CHANGELOG.md is the single source of truth.
 - **Acceptance:** tagging a release promotes the Unreleased section to that version heading, and the release notes are generated from it.
 
-## Commit-seam and validation cleanups (2026-06-12 verification review)
-
-- **Kind:** deferred improvement.
-- **Context:** confirmed duplications. (1) `lockAll`'s case-alias probe (`internal/mover/write.go`) re-opens the sidecar with flags/mode copy-pasted from `acquireFileLockInfo`, synced only by a nolint comment; a `sidecarAlreadyHeld` helper belongs in `lock.go` (which already hosts `acquireFileLockInfo` for this caller) and flattens the 6-deep probe nesting. (2) `validateImportAliases` Direction A hand-rolls package-level name extraction — a near-verbatim copy of `collisionKeys` that already diverges on blank handling — and Direction B filters methods by sniffing `strings.Contains(k, ".")` on the serialized key format; Direction A should consume `collisionKeys` (behavior-identical, verified) with a structural method filter.
-- **Why deferred:** quality-only; out of scope for the verification pass that confirmed them.
-- **Acceptance:** one sidecar-open site, one package-level-name rule; full suite green.
-- **`analyze` adds more duplications of the same shape (2026-06-13 code review of ADR-0003 impl):** (5) `genDeclValueNames` duplicates the `ValueSpec`-name loop in `collisionKeys` (now `specNameKeys` in `validate.go`, with the same `_` skip) — extract `valueSpecNames`. (6) `constraintsSection`'s build-constraint scan re-walks `file.Comments` calling `isBuildConstraintLine`, mirroring `buildConstraintLinesFromAST` (`edge_cases.go:9`) — analyze additionally needs the comment's *line number*, so either widen that helper to return positions or share the predicate. Fold these into the same consolidation pass.
-- **Done (this entry's item 4):** the top-level decl-node walk (`FuncDecl` + non-import `GenDecl` specs) that `collectFacts`, `validateNoStrandedRefs` (forward + reverse), `validateImportAliases`, `buildPlanDest`, and the plan reverse-stranded pass each hand-copied is now one `topLevelNodes(*ast.File) iter.Seq2[token.Token, ast.Node]` in `parse.go` — the token pairs each spec with its enclosing `GenDecl` keyword so callers spell var/const keys without re-deriving the parent.
-- **Done (this entry's items 3 + 7):** the named-imports collection loop (`validate.go` ×2 + `render.go`) and `collectFacts`'s import-local-name computation are now one `importBindings(*ast.File)` predicate in `imports.go`, covering aliased and implicit-name (unaliased) imports.
-
 ## `injectFileHeader` silently drops the header when no package clause is found
 
 - **Kind:** deferred improvement (LOW; cosmetic sibling of the `stripPackageClause` fix landed 2026-06-14).

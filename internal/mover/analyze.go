@@ -635,19 +635,12 @@ func oneLine(s string) string {
 }
 
 // genDeclValueNames returns every non-blank declared name across a value
-// GenDecl's specs, in source order.
+// GenDecl's specs, in source order — the package-namespace collision keys of a
+// const/var block. Routed through collisionKeys so the blank-skipping
+// value-name walk lives once (specNameKeys); callers pass only iota const
+// blocks, which hold ValueSpecs exclusively.
 func genDeclValueNames(gd *ast.GenDecl) []string {
-	var names []string
-	for _, s := range gd.Specs {
-		if vs, ok := s.(*ast.ValueSpec); ok {
-			for _, n := range vs.Names {
-				if n.Name != "_" {
-					names = append(names, n.Name)
-				}
-			}
-		}
-	}
-	return names
+	return collisionKeys(gd)
 }
 
 func filterOut(s []string, drop string) []string {

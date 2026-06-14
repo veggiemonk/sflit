@@ -98,6 +98,20 @@ func specKeys(tok token.Token, s ast.Spec) []string {
 // the package block, while methods are keyed by receiver type plus method name.
 func collisionKeys(d ast.Decl) []string { return declNameKeys(d, collisionKeyMode) }
 
+// packageLevelNames returns the package-block names a decl binds: its
+// collisionKeys minus methods, which bind a receiver-scoped name ("Recv.Method")
+// rather than a package-level identifier. validateImportAliases uses it both
+// directions — a source import's local name shadowed by a sink package-level
+// name (Direction A), and a moved declaration shadowing a sink import
+// (Direction B) — so the method filter is structural (a FuncDecl receiver), not
+// a "."-in-key sniff on the serialized collision key.
+func packageLevelNames(d ast.Decl) []string {
+	if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv != nil && len(fn.Recv.List) > 0 {
+		return nil
+	}
+	return collisionKeys(d)
+}
+
 func receiverBaseName(expr ast.Expr) string {
 	switch t := expr.(type) {
 	case *ast.Ident:
@@ -354,22 +368,11 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 
 	// Sink package-level declared names for Direction A (funcs without
 	// receivers, types, vars, consts — methods do NOT bind package-level
-	// names).
+	// names; packageLevelNames drops them).
 	sinkDeclNames := make(map[string]bool)
-	for _, n := range topLevelNodes(origSink) {
-		switch x := n.(type) {
-		case *ast.FuncDecl:
-			if x.Recv == nil || len(x.Recv.List) == 0 {
-				sinkDeclNames[x.Name.Name] = true
-			}
-		case *ast.TypeSpec:
-			sinkDeclNames[x.Name.Name] = true
-		case *ast.ValueSpec:
-			for _, nm := range x.Names {
-				if nm.Name != "_" {
-					sinkDeclNames[nm.Name] = true
-				}
-			}
+	for _, d := range origSink.Decls {
+		for _, k := range packageLevelNames(d) {
+			sinkDeclNames[k] = true
 		}
 	}
 
@@ -406,11 +409,7 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	// the declaration shadows the import and goimports prunes it. Collect the
 	// declarations appended to the sink (the tail beyond OrigSinkDeclCount).
 	for i := op.OrigSinkDeclCount; i < len(op.SinkFile.Decls); i++ {
-		for _, k := range collisionKeys(op.SinkFile.Decls[i]) {
-			if strings.Contains(k, ".") {
-				// Methods are keyed as "Recv.Method" — not a package-level name.
-				continue
-			}
+		for _, k := range packageLevelNames(op.SinkFile.Decls[i]) {
 			if b, ok := sinkByName[k]; ok {
 				return fmt.Errorf(
 					"cannot write to %s: moved declaration %s would shadow the sink's import of %q (bound as %s); rename the declaration or add an explicit alias to the import",

@@ -65,13 +65,10 @@
         "foldKey"
       ],
       "uses": [
-        "fs",
-        "os",
-        "filepath",
         "fmt"
       ],
-      "start": 130,
-      "end": 183,
+      "start": 126,
+      "end": 152,
       "exported": false
     },
     {
@@ -82,8 +79,8 @@
         "strings",
         "norm"
       ],
-      "start": 196,
-      "end": 198,
+      "start": 165,
+      "end": 167,
       "exported": false
     },
     {
@@ -99,8 +96,8 @@
         "sort",
         "slices"
       ],
-      "start": 216,
-      "end": 233,
+      "start": 185,
+      "end": 202,
       "exported": false
     },
     {
@@ -121,16 +118,16 @@
         "fmt",
         "sha256"
       ],
-      "start": 239,
-      "end": 256,
+      "start": 208,
+      "end": 225,
       "exported": false
     },
     {
       "key": "type commitEntry",
       "kind": "type",
       "name": "commitEntry",
-      "start": 264,
-      "end": 269,
+      "start": 233,
+      "end": 238,
       "exported": false
     },
     {
@@ -151,10 +148,10 @@
         "fmt",
         "strings"
       ],
-      "start": 289,
-      "end": 407,
+      "start": 258,
+      "end": 376,
       "exported": false
     }
   ],
-  "lines": 407
+  "lines": 376
 }

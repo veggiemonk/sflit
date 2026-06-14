@@ -3,24 +3,39 @@ package mover
 import (
 	"go/ast"
 	"go/build/constraint"
+	"iter"
 	"strings"
 )
 
-func buildConstraintLinesFromAST(file *ast.File) []string {
-	if file == nil {
-		return nil
-	}
-	var lines []string
-	for _, group := range file.Comments {
-		if group.Pos() > file.Package {
-			break
+// buildConstraintComments yields each //go:build or "// +build" comment that
+// precedes the package clause — the file-level build constraints. It is the one
+// walk behind both the validation path (buildConstraintLinesFromAST, text only)
+// and analyze's constraint collector (collectConstraints, which also needs each
+// comment's line via fset), so the two cannot disagree on which lines count.
+func buildConstraintComments(file *ast.File) iter.Seq[*ast.Comment] {
+	return func(yield func(*ast.Comment) bool) {
+		if file == nil {
+			return
 		}
-		for _, comment := range group.List {
-			text := strings.TrimSpace(comment.Text)
-			if isBuildConstraintLine(text) {
-				lines = append(lines, text)
+		for _, group := range file.Comments {
+			if group.Pos() > file.Package {
+				break
+			}
+			for _, comment := range group.List {
+				if isBuildConstraintLine(strings.TrimSpace(comment.Text)) {
+					if !yield(comment) {
+						return
+					}
+				}
 			}
 		}
+	}
+}
+
+func buildConstraintLinesFromAST(file *ast.File) []string {
+	var lines []string
+	for comment := range buildConstraintComments(file) {
+		lines = append(lines, strings.TrimSpace(comment.Text))
 	}
 	return lines
 }

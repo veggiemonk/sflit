@@ -169,20 +169,12 @@ func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint
 	}
 
 	// File-level build constraints (before the package keyword).
-	for _, group := range file.Comments {
-		if group.Pos() > file.Package {
-			break
-		}
-		for _, c := range group.List {
-			text := strings.TrimSpace(c.Text)
-			if isBuildConstraintLine(text) {
-				out = append(out, analyzeConstraint{
-					Kind:  "build",
-					Text:  text,
-					Start: fset.Position(c.Pos()).Line,
-				})
-			}
-		}
+	for c := range buildConstraintComments(file) {
+		out = append(out, analyzeConstraint{
+			Kind:  "build",
+			Text:  strings.TrimSpace(c.Text),
+			Start: fset.Position(c.Pos()).Line,
+		})
 	}
 
 	return out
