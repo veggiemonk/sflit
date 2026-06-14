@@ -1,10 +1,9 @@
 // planrun.go — owns the batch (-plan) entry points and plan-specific
 // validation: runPlan / runPlanDryRun lower a Plan to []splitInput and route
-// through the shared runSplit pipeline (split.go), and the validatePlan*
-// helpers enforce the path-level guarantees a plan adds over single-shot
-// (selection disjointness, no duplicate sinks, same-directory move). The
-// parse→select→validate→render→commit body itself lives once in split.go;
-// single-shot (Run) is its N=1 case (ADR-0002).
+// through the shared runSplit pipeline (split.go); the validatePlan* helpers
+// enforce the path-level guarantees a plan adds over single-shot. Single-shot
+// (Run) is the N=1 case (ADR-0002).
+
 package mover
 
 import (
@@ -13,10 +12,8 @@ import (
 	"log/slog"
 )
 
-// splitEntry is one resolved split: its built renderOp, the matched declaration
-// keys (for the result and disjointness), the comment-carrying extractions (for
-// applyMove), and the sink's pre-image snapshot for the commit. The per-entry
-// unit both single-shot (N=1) and batch (N) resolution produce.
+// splitEntry is one resolved split, the per-entry unit both single-shot (N=1)
+// and batch (N) resolution produce.
 type splitEntry struct {
 	op        renderOp
 	extracted []extraction
@@ -25,8 +22,7 @@ type splitEntry struct {
 }
 
 // validatePlanPreFlight runs the plan-level static checks shared between runPlan
-// and runPlanDryRun and invariant across retries: shape validation, path-level
-// disjointness, and the same-directory copy guard (F3).
+// and runPlanDryRun and invariant across retries.
 func validatePlanPreFlight(plan Plan) error {
 	if err := plan.validate(); err != nil {
 		return err
@@ -41,10 +37,9 @@ func validatePlanPreFlight(plan Plan) error {
 }
 
 // runPlan executes a batch plan, re-running the whole pipeline on a commit-time
-// conflict up to the retry bound (retries<=0 uses the default) — the same
-// optimistic-transaction contract as single-shot Run. The conflict surface
-// spans all N+1 pre-images, so a sibling write to any participating file
-// retries the entire plan (ADR-0002 §Consequences "retry amplification").
+// conflict up to the retry bound (retries<=0 uses the default). The conflict
+// surface spans all N+1 pre-images, so a sibling write to any participating
+// file retries the entire plan (ADR-0002 "retry amplification").
 func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) (PlanResult, error) {
 	if err := validatePlanPreFlight(plan); err != nil {
 		return PlanResult{}, err
@@ -57,9 +52,8 @@ func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) 
 }
 
 // runPlanDryRun validates, resolves, and renders a plan exactly as runPlan
-// would, but skips the commit — nothing is written. It returns a populated
-// PlanResult (Attempts=1) so callers can inspect what would happen. A nil
-// logger is handled gracefully.
+// would, but skips the commit — nothing is written. Returns a populated
+// PlanResult (Attempts=1).
 func runPlanDryRun(plan Plan, log *slog.Logger) (PlanResult, error) {
 	if log == nil {
 		log = slog.New(nopHandler{})
@@ -75,9 +69,7 @@ func runPlanDryRun(plan Plan, log *slog.Logger) (PlanResult, error) {
 	return out.planResult(), nil
 }
 
-// planInputs lowers a plan's N entries to the mode-neutral []splitInput runSplit
-// consumes: each entry's sink, header, selection summary, and a selector closure
-// deferring to selectForSplit.
+// planInputs lowers a plan's N entries to the []splitInput runSplit consumes.
 func planInputs(plan Plan) []splitInput {
 	inputs := make([]splitInput, len(plan.Splits))
 	for i := range plan.Splits {
@@ -92,8 +84,6 @@ func planInputs(plan Plan) []splitInput {
 	return inputs
 }
 
-// matchedKeys returns the declKeys of every match (the per-entry report and the
-// disjointness key set).
 func matchedKeys(matches []match) []string {
 	keys := make([]string, 0, len(matches))
 	for _, m := range matches {
@@ -102,15 +92,15 @@ func matchedKeys(matches []match) []string {
 	return keys
 }
 
-// planEntryErr attributes an entry-level error to its 1-based index and sink.
+// planEntryErr attributes an entry-level error to its 1-based index and sink;
 // %w preserves a wrapped UsageError's exit-2 class.
 func planEntryErr(i int, sink string, err error) error {
 	return fmt.Errorf("plan entry %d (sink %s): %w", i+1, sink, err)
 }
 
 // validatePlanMoveForSameDir requires move:true for any sink sharing the
-// source's directory: a same-directory copy would duplicate declarations, so it
-// is a usage error (exit 2). Names the offending sink.
+// source's directory (a same-directory copy would duplicate declarations).
+// Usage error, exit 2.
 func validatePlanMoveForSameDir(plan Plan) error {
 	if plan.Move {
 		return nil
@@ -130,10 +120,9 @@ func validatePlanMoveForSameDir(plan Plan) error {
 	return nil
 }
 
-// validatePlanSinks enforces path-level disjointness (ADR-0002 §"Static
-// disjointness validation" step 5): no sink is the source, no two entries
-// target the same sink. Usage errors (exit 2). sameFile (os.SameFile) catches
-// case- and symlink-aliased spellings.
+// validatePlanSinks enforces path-level disjointness (ADR-0002 step 5): no sink
+// is the source, no two entries target the same sink. Usage errors (exit 2).
+// sameFile (os.SameFile) catches case- and symlink-aliased spellings.
 func validatePlanSinks(plan Plan) error {
 	for i := range plan.Splits {
 		same, err := sameFile(plan.Source, plan.Splits[i].Sink)
@@ -165,8 +154,7 @@ func validatePlanSinks(plan Plan) error {
 }
 
 // validatePlanKeysDisjoint enforces selection disjointness (ADR-0002 step 3):
-// no declaration is selected by two entries. A usage error (exit 2) — the
-// orchestrator fixes the overlap in the plan.
+// no declaration is selected by two entries. Usage error, exit 2.
 func validatePlanKeysDisjoint(entries []splitEntry) error {
 	owner := make(map[string]int)
 	for i := range entries {

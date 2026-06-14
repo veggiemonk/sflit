@@ -2,13 +2,9 @@
 
 package mover
 
-// newMoveCommit and newCopyCommit are the N=1 (two-file) spellings of
-// newSplitCommit, the ergonomic builders the commit-atom unit tests use
-// (write_test.go, concurrent_test.go). They live in test scope, not production:
-// production routes through runSplit → newSplitCommit directly, so the only
-// callers are tests. They still construct the exact renderedFile /
-// []renderedFile shape production builds and feed the same newSplitCommit, so
-// the commit atom is exercised through its real constructor.
+// newMoveCommit and newCopyCommit are the N=1 spellings of newSplitCommit
+// used only by the commit-atom unit tests; production routes through runSplit
+// → newSplitCommit directly. They feed the same constructor production uses.
 func newMoveCommit(srcSnap fileSnapshot, srcBytes []byte, sinkSnap fileSnapshot, sinkBytes []byte) commit {
 	return newSplitCommit(
 		true,

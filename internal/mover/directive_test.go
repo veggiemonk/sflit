@@ -7,12 +7,6 @@ import (
 	"testing"
 )
 
-// Directive policy: declarations carrying //go:embed or //go:linkname are
-// file- and directory-sensitive. Cross-directory moves are rejected
-// (embed patterns are directory-relative, linkname binds package symbols);
-// same-directory moves carry the directive's required blank import into
-// the sink so the written file compiles.
-
 func TestValidate_EmbedCrossDirRejected(t *testing.T) {
 	fset, src := mustParse(t, `package p
 
@@ -26,10 +20,7 @@ var Data string
 	op := buildRenderOp(fset, nil, "src.go", filepath.Join("otherdir", "sink.go"), src, nil, ex, true)
 	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "go:embed") {
-		t.Fatalf(
-			"want //go:embed cross-directory rejection (embed patterns are directory-relative), got %v",
-			err,
-		)
+		t.Fatalf("want //go:embed cross-directory rejection, got %v", err)
 	}
 }
 

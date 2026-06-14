@@ -29,8 +29,8 @@ func TestSemEqual_Methods(t *testing.T) {
 	}
 }
 
-// A decl landing in BOTH files after a move is the canonical mover bug.
-// The multiset comparison must reject it even though the key set is equal.
+// A decl landing in BOTH files after a move must be rejected by the multiset
+// comparison even though the key set is equal.
 func TestSemEqual_DuplicateDecl(t *testing.T) {
 	a := []string{"package p\nfunc Foo(){}\nfunc Bar(){}\n"}
 	b := []string{"package p\nfunc Foo(){}\nfunc Bar(){}\n", "package p\nfunc Foo(){}\n"}
@@ -91,8 +91,8 @@ func TestSemEqual_PackageRenamed(t *testing.T) {
 	}
 }
 
-// Splitting a grouped decl is the tool's job: specs travel intact between
-// groups and standalone decls. Grouping changes must NOT be inequality.
+// Grouping changes must NOT be inequality: specs travel intact between
+// groups and standalone decls.
 func TestSemEqual_PartialGroupSplit(t *testing.T) {
 	a := []string{"package p\n\nvar (\n\t// a is a.\n\ta = 1\n\tb = 2\n)\n"}
 	b := []string{
@@ -115,9 +115,8 @@ func TestSemEqual_GroupedConstSplit(t *testing.T) {
 	}
 }
 
-// A one-to-one multi-name ValueSpec (`var a, b = 1, 2`) that the mover
-// legitimately narrows into per-name single-name specs across two files must
-// stay EQUAL: each name carries its own value, so the split loses nothing.
+// A one-to-one multi-name ValueSpec (`var a, b = 1, 2`) narrowed into
+// per-name specs across two files must stay EQUAL: the split loses nothing.
 func TestSemEqual_MultiNameOneToOneSplit(t *testing.T) {
 	before := []string{"package p\n\nvar a, b = 1, 2\n"}
 	after := []string{
@@ -129,9 +128,8 @@ func TestSemEqual_MultiNameOneToOneSplit(t *testing.T) {
 	}
 }
 
-// The unsafe shared-value spec (`var a, b = f()`) is never narrowed by the
-// mover, so it travels whole; equality must hold for the whole-spec move and a
-// genuine corruption (one name vanishing) must still be caught.
+// A shared-value spec (`var a, b = f()`) travels whole; equality holds for
+// the whole-spec move, but one name vanishing must still be caught.
 func TestSemEqual_MultiNameSharedValueWhole(t *testing.T) {
 	src := "package p\n\nfunc f() (int, int) { return 1, 2 }\n"
 	before := []string{src + "\nvar a, b = f()\n"}
@@ -145,7 +143,6 @@ func TestSemEqual_MultiNameSharedValueWhole(t *testing.T) {
 	}
 }
 
-// gofmt normalization and import churn are legitimate render effects.
 func TestSemEqual_FormatAndImportChurn(t *testing.T) {
 	a := []string{"package p\n\nimport \"fmt\"\n\nfunc Foo()    {fmt.Println( \"x\" )}\n"}
 	b := []string{
@@ -157,10 +154,9 @@ func TestSemEqual_FormatAndImportChurn(t *testing.T) {
 	}
 }
 
-// Group-level doc on a var/const/type block must participate in equality.
-// Dropping it is a mismatch; the oracle was blind to this before the fix.
+// Group-level doc on a var/const/type block must participate in equality;
+// the oracle was blind to a dropped block-level doc before the fix.
 func TestSemEqual_LostGroupDocComment(t *testing.T) {
-	// before: group has a block-level doc; after: doc is dropped.
 	before := []string{"package p\n// Block doc.\nvar (\n\ta = 1\n)\n"}
 	after := []string{"package p\nvar (\n\ta = 1\n)\n"}
 	err := SemEqual(before, after)
@@ -172,7 +168,6 @@ func TestSemEqual_LostGroupDocComment(t *testing.T) {
 	}
 }
 
-// Symmetric: adding a group-level doc where none existed is also a mismatch.
 func TestSemEqual_AddedGroupDocComment(t *testing.T) {
 	before := []string{"package p\nvar (\n\ta = 1\n)\n"}
 	after := []string{"package p\n// Block doc.\nvar (\n\ta = 1\n)\n"}
@@ -185,12 +180,10 @@ func TestSemEqual_AddedGroupDocComment(t *testing.T) {
 	}
 }
 
-// Regrouping equivalence: ungrouped spelling with doc vs grouped spelling with
-// the same doc must be EQUAL — the oracle deliberately allows regrouping.
+// Ungrouped spelling with doc vs grouped spelling with the same doc must be
+// EQUAL — the oracle deliberately allows regrouping.
 func TestSemEqual_RegroupingWithDocIsEqual(t *testing.T) {
-	// ungrouped: doc sits on the GenDecl, spec has no own doc
 	ungrouped := []string{"package p\n// D\nvar a = 1\n"}
-	// grouped: doc sits on the GenDecl above the paren
 	grouped := []string{"package p\n// D\nvar (\n\ta = 1\n)\n"}
 	if err := SemEqual(ungrouped, grouped); err != nil {
 		t.Fatalf("want equal: ungrouped vs grouped with same doc; got %v", err)

@@ -1,9 +1,4 @@
-// split.go — owns the unified move/copy pipeline: runSplit resolves N
-// selections against one source AST, validates, renders one source + N sinks,
-// and commits them as one ADR-0001/0002 atom. Single-shot (Run) is the N=1
-// case and batch (-plan, runPlan) the N case — both build []splitInput and
-// route through here, so the parse→select→validate→render→commit body lives in
-// exactly one place (the dominant copy-paste seam this collapse removed).
+// split.go — owns the unified move/copy pipeline (runSplit), committing one source + N sinks as one ADR-0001/0002 atom.
 
 package mover
 
@@ -14,17 +9,10 @@ import (
 	"log/slog"
 )
 
-// entryErrFunc attributes a per-entry error to its 0-based index and sink.
-// Batch passes planEntryErr (prefixes "plan entry N (sink …)"); single-shot
-// passes rawEntryErr, which adds no plan vocabulary.
 type entryErrFunc func(i int, sink string, err error) error
 
-// rawEntryErr returns the error unchanged (single-shot runs carry no plan attribution).
 func rawEntryErr(_ int, _ string, err error) error { return err }
 
-// splitInput is one entry's pre-selection input. selector is a closure over
-// selectDecls or selectByKeys, so runSplit stays agnostic to the selection
-// vocabulary. Single-shot builds one; a plan builds N.
 type splitInput struct {
 	selector  func(*ast.File) ([]match, error)
 	sink      string
@@ -32,8 +20,6 @@ type splitInput struct {
 	selection string
 }
 
-// splitOutcome is the mode-neutral result of the pipeline. Run maps it to
-// [Result] (N=1), runPlan to [PlanResult] (N).
 type splitOutcome struct {
 	source                string
 	entries               []PlanSplitResult
@@ -42,9 +28,6 @@ type splitOutcome struct {
 	move                  bool
 }
 
-// result maps the outcome to the single-shot [Result] (entry 0 is the one
-// sink). Attempts is carried even on the error path, where the outcome is zero
-// but for its attempt count.
 func (out splitOutcome) result() Result {
 	r := Result{
 		Source:                out.source,
@@ -59,7 +42,6 @@ func (out splitOutcome) result() Result {
 	return r
 }
 
-// planResult maps the outcome to the batch [PlanResult].
 func (out splitOutcome) planResult() PlanResult {
 	return PlanResult{
 		Source:                out.source,
@@ -71,9 +53,9 @@ func (out splitOutcome) planResult() PlanResult {
 }
 
 // runSplitWithRetry re-runs the whole pipeline on a commit-time conflict up to
-// the retry bound (ADR-0001 §retry, ADR-0002 §"Commit and retry"). retries<=0
-// uses the default; the conflict surface spans all N+1 pre-images, so a sibling
-// write to any participating file retries the entire split.
+// the retry bound (ADR-0001 §retry, ADR-0002 §"Commit and retry"). The conflict
+// surface spans all N+1 pre-images, so a sibling write to any participating file
+// retries the entire split.
 func runSplitWithRetry(
 	source string,
 	move bool,
@@ -94,8 +76,6 @@ func runSplitWithRetry(
 			out.attempts = attempt + 1
 			return out, err
 		}
-		// Only log when a retry actually follows; the final attempt gives up
-		// without retrying and the message would be misleading.
 		if attempt < retries {
 			log.Info("commit conflict, retrying", "attempt", attempt+1, "of", retries+1)
 		}
@@ -103,14 +83,10 @@ func runSplitWithRetry(
 	return splitOutcome{attempts: retries + 1}, fmt.Errorf("gave up after %d attempts: %w", retries+1, err)
 }
 
-// runSplit is one optimistic attempt of the move/copy pipeline, shared by
-// single-shot (N=1) and batch (N). Only after ALL validation passes does it
-// mutate: a validation failure leaves nothing written and the source AST
-// untouched.
-//
-// Copy never mutates or renders the source (it is verify-only at commit), so
-// only sinks are rendered. When dryRun is true, hookBeforeCommit and the
-// commit are skipped: the populated outcome is returned without touching disk.
+// runSplit is one optimistic attempt of the move/copy pipeline. Only after ALL
+// validation passes does it mutate: a validation failure leaves nothing written
+// and the source AST untouched. Copy never mutates or renders the source (it is
+// verify-only at commit), so only sinks are rendered.
 func runSplit(
 	source string,
 	move bool,

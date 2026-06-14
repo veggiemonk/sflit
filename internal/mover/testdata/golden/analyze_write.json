@@ -18,8 +18,8 @@
       "uses": [
         "errors"
       ],
-      "start": 24,
-      "end": 24,
+      "start": 19,
+      "end": 19,
       "exported": false
     },
     {
@@ -29,8 +29,8 @@
       "refs": [
         "commitEntry"
       ],
-      "start": 47,
-      "end": 51,
+      "start": 21,
+      "end": 25,
       "exported": false
     },
     {
@@ -38,8 +38,8 @@
       "kind": "method",
       "name": "lockSnaps",
       "receiver": "commit",
-      "start": 55,
-      "end": 61,
+      "start": 27,
+      "end": 33,
       "exported": false
     },
     {
@@ -50,8 +50,8 @@
       "uses": [
         "fmt"
       ],
-      "start": 78,
-      "end": 97,
+      "start": 41,
+      "end": 60,
       "exported": false
     },
     {
@@ -67,8 +67,8 @@
       "uses": [
         "fmt"
       ],
-      "start": 106,
-      "end": 130,
+      "start": 67,
+      "end": 90,
       "exported": false
     },
     {
@@ -79,8 +79,8 @@
         "strings",
         "norm"
       ],
-      "start": 138,
-      "end": 140,
+      "start": 96,
+      "end": 98,
       "exported": false
     },
     {
@@ -96,8 +96,8 @@
         "sort",
         "slices"
       ],
-      "start": 151,
-      "end": 168,
+      "start": 107,
+      "end": 124,
       "exported": false
     },
     {
@@ -118,16 +118,16 @@
         "fmt",
         "sha256"
       ],
-      "start": 172,
-      "end": 189,
+      "start": 128,
+      "end": 145,
       "exported": false
     },
     {
       "key": "type commitEntry",
       "kind": "type",
       "name": "commitEntry",
-      "start": 196,
-      "end": 201,
+      "start": 147,
+      "end": 152,
       "exported": false
     },
     {
@@ -148,10 +148,10 @@
         "fmt",
         "strings"
       ],
-      "start": 214,
-      "end": 323,
+      "start": 161,
+      "end": 269,
       "exported": false
     }
   ],
-  "lines": 323
+  "lines": 269
 }

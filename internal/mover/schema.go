@@ -2,7 +2,6 @@ package mover
 
 import "encoding/json"
 
-// toolSchemaJSON returns the tool schema as indented JSON bytes.
 func toolSchemaJSON() []byte {
 	schema := map[string]any{
 		"name":        "sflit",

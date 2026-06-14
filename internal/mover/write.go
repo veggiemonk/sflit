@@ -16,42 +16,14 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// errConflict reports that a file changed, appeared, or vanished between parse
-// and commit — including a sink directory removed by a concurrent run's
-// rollback between staging's MkdirAll and temp creation (see wrapStageErr). Run
-// retries the whole pipeline on this error; nothing has been written when it is
-// returned.
 var errConflict = errors.New("conflict: file changed since parse")
 
-// commit owns the atomicity of a write against concurrent sflit runs and other
-// writers: it locks every written entry's sidecar in sorted-path order (rules
-// out AB-BA deadlock between runs), re-reads each pre-image and compares
-// hashes, and only then renames temp files into place. Temps must be created
-// before locking, because writeTempFile may MkdirAll the target directory and
-// the critical section must stay at a re-read plus renames.
-//
-// entries is the single source of truth for what is written: every entry
-// carries its own pre-image snapshot (entry.snap), so a written path is locked
-// and verified by construction — no parallel write vs lock/verify list to keep
-// in sync (ADR-0002 fold).
-//
-// verifyOnly holds pre-images the rendered bytes were derived from but that
-// this commit never writes (the source, in copy mode): verify checks it too,
-// but lockAll skips it. Copy never writes the source, so no source sidecar is
-// created, and a lock-free re-read+hash verify stays serializable — if the
-// source changes after verify but before the sink rename, the copy is
-// equivalent to one that completed before that change.
-//
-// beforeRename is a test seam (mirrors Config.testHookBeforeCommit) for
-// injecting a deterministic post-verify rename failure; nil in production.
 type commit struct {
 	beforeRename func()
 	entries      []commitEntry
 	verifyOnly   []fileSnapshot
 }
 
-// lockSnaps returns the pre-image snapshots of every written entry — the set
-// lockAll locks and verify checks.
 func (c commit) lockSnaps() []fileSnapshot {
 	snaps := make([]fileSnapshot, len(c.entries))
 	for i, e := range c.entries {
@@ -60,21 +32,12 @@ func (c commit) lockSnaps() []fileSnapshot {
 	return snaps
 }
 
-// checkInvariants rejects the two N+1-generalisation hazards a caller-supplied
-// entry list can hit (TODO.md "N+1 generalization gaps"):
-//
-//   - duplicate written-entry paths: lockAll dedups paths but the rename loop
-//     does not, so two entries for one file lock once and rename twice — the
-//     second silently clobbering the first;
-//   - a verifyOnly path that is also a written entry: the source in copy mode
-//     must never become a written entry (it would create a source sidecar and
-//     break the lock-free-source invariant, ADR-0001 Amendment 2).
-//
-// Paths are compared by case-folded key (pathFoldKey), the same fold the lock
-// layer uses, so on a case-insensitive volume two aliased spellings of one
-// NOT-YET-EXISTING target are caught here — the structural backstop against
-// the second rename clobbering the first inode, since no os.SameFile is
-// possible before the file exists.
+// checkInvariants compares paths by case-folded key (pathFoldKey, the lock
+// layer's fold) so on a case-insensitive volume two aliased spellings of one
+// not-yet-existing target are caught here — the structural backstop against the
+// second rename clobbering the first inode, since no os.SameFile is possible
+// before the file exists. verifyOnly must never overlap a written entry: the
+// copy-mode source must stay lock-free (ADR-0001 Amendment 2).
 func (c commit) checkInvariants() error {
 	written := make(map[string]string, len(c.entries))
 	for _, e := range c.entries {
@@ -96,13 +59,11 @@ func (c commit) checkInvariants() error {
 	return nil
 }
 
-// lockAll acquires the sidecar lock of every snapshot path in sorted order and
-// returns one release for all of them. The order must agree across processes
-// regardless of how each spelled the paths, so paths are canonicalized before
-// sorting (symlink aliases are already resolved upstream by parse.go's
-// canonicalPath). Within a folded-equal run, lockAll skips a path whose sidecar
-// is already held under a case- or normalization-aliased spelling: locking a
-// second fd on the same inode would self-deadlock.
+// lockAll acquires the sidecar lock of every snapshot path in canonical order
+// (see canonicalLockOrder) and returns one release for all. Within a
+// folded-equal run it skips a path whose sidecar is already held under a case-
+// or normalization-aliased spelling: a second fd on the same inode would
+// self-deadlock.
 func (c commit) lockAll() (release func(), err error) {
 	paths, err := canonicalLockOrder(c.lockSnaps())
 	if err != nil {
@@ -115,7 +76,6 @@ func (c commit) lockAll() (release func(), err error) {
 		}
 	}
 	for i, p := range paths {
-		// Skip an alias of the immediately-preceding path whose sidecar is already held.
 		if i > 0 && foldKey(p) == foldKey(paths[i-1]) && sidecarAlreadyHeld(p, held) {
 			continue
 		}
@@ -129,25 +89,21 @@ func (c commit) lockAll() (release func(), err error) {
 	return release, nil
 }
 
-// foldKey is the comparison key that decides which path spellings name one file
-// on a case- and normalization-insensitive volume (macOS APFS default). It
-// folds the two aliasings the volume collapses but byte comparison does not:
-// Unicode normalization (NFC, run first so ToLower sees converged bytes) then
-// case. The fold need not match the volume's exact rule — any fold every
-// process computes identically yields a consistent result.
+// foldKey decides which path spellings name one file on a case- and
+// normalization-insensitive volume: NFC first (so ToLower sees converged
+// bytes), then case. The fold need not match the volume's exact rule — any fold
+// every process computes identically yields a consistent result.
 func foldKey(path string) string {
 	return strings.ToLower(norm.NFC.String(path))
 }
 
-// canonicalLockOrder returns the lock-acquisition sequence for snaps: absolute
-// paths, sorted by (foldKey(abs), abs), deduplicated by exact string.
-// Canonicalizing before sorting is what makes the order agree across processes
-// that spelled the same files differently — sorting raw spellings reintroduces
-// the e0ab1ed AB-BA deadlock. The folded primary key closes the case/NFC
-// variants: a byte-wise sort with a third path between two spellings of one
-// file orders them oppositely across runs and deadlocks in untimed flock,
-// whereas (foldKey, raw) gives one global total order (the raw tiebreak keeps
-// distinct files that merely fold together deterministic).
+// canonicalLockOrder returns the lock-acquisition sequence: absolute paths
+// sorted by (foldKey(abs), abs), deduplicated by exact string. Canonicalizing
+// before sorting makes the order agree across processes that spelled the same
+// files differently — sorting raw spellings reintroduces the AB-BA deadlock,
+// and a byte-wise sort with a third path between two spellings of one file
+// orders them oppositely across runs (the (foldKey, raw) key gives one global
+// total order).
 func canonicalLockOrder(snaps []fileSnapshot) ([]string, error) {
 	paths := make([]string, 0, len(snaps))
 	for _, s := range snaps {
@@ -167,8 +123,8 @@ func canonicalLockOrder(snaps []fileSnapshot) ([]string, error) {
 	return slices.Compact(paths), nil
 }
 
-// verify re-reads every snapshot (written entries plus verifyOnly) and compares
-// against the pre-image. Must run under lockAll.
+// verify re-reads every snapshot and compares against the pre-image. Must run
+// under lockAll.
 func (c commit) verify() error {
 	for _, s := range slices.Concat(c.lockSnaps(), c.verifyOnly) {
 		data, err := os.ReadFile(filepath.Clean(s.path))
@@ -188,11 +144,6 @@ func (c commit) verify() error {
 	return nil
 }
 
-// commitEntry is one file to be written. snap is the pre-image the rendered
-// data was derived from: its path is the write target and the lock/verify key,
-// so carrying it here makes every written path locked+verified by construction
-// (ADR-0002 fold). wrapRenameErr is a func, not a format string, because paths
-// may contain % signs.
 type commitEntry struct {
 	wrapRenameErr func(error) error
 	label         string
@@ -200,17 +151,13 @@ type commitEntry struct {
 	snap          fileSnapshot
 }
 
-// run is the shared lock→verify→rename atom for every commit shape (ADR-0002):
-// stage temps in entry order, acquire all locks, verify all pre-images, then —
-// under the lock — stat each rename target to pick the committed mode (existing
-// file keeps its mode, new file gets 0644), chmod the temp, and rename.
-//
+// run is the shared lock→verify→rename atom for every commit shape (ADR-0002).
 // Every post-lock failure path releases the locks BEFORE cleaning up: the
 // sidecar lives in the target's directory, so cleaning first leaves
 // removeCreatedDirTree stuck on ENOTEMPTY and orphans the created tree (release
 // is idempotent, so the success-path defer stays safe). A failure after any
-// entry has renamed names the already-committed entries — those files now hold
-// the data and a re-run will collide on them, so the user needs the breadcrumb.
+// entry has renamed names the already-committed entries so a re-run's collision
+// is explicable.
 func (c commit) run() error {
 	if err := c.checkInvariants(); err != nil {
 		return err
@@ -238,8 +185,8 @@ func (c commit) run() error {
 	for _, e := range entries {
 		tmp, createdDir, err := writeTempFile(e.snap.path, e.data)
 		if err != nil {
-			// The failed entry never reaches stagedList, but writeTempFile may
-			// already have created its directory tree — roll that back too.
+			// The failed entry never reaches stagedList; roll back any tree it
+			// created.
 			if createdDir != "" {
 				removeCreatedDirTree(filepath.Dir(e.snap.path), filepath.Dir(createdDir))
 			}
@@ -256,9 +203,9 @@ func (c commit) run() error {
 	}
 
 	if err := c.verify(); err != nil {
-		// Release before cleanup: release unlinks the sidecar from the target's
-		// directory, so cleaning first would leave an orphan tree (os.Remove
-		// fails on the non-empty dir). Release is idempotent so the defer is safe.
+		// Release before cleanup (release unlinks the sidecar from the target's
+		// directory; cleaning first orphans the tree). Idempotent, so the defer
+		// is safe.
 		release()
 		cleanupAll()
 		return err
@@ -269,8 +216,8 @@ func (c commit) run() error {
 		c.beforeRename()
 	}
 
-	// Mode is sampled here, under the lock — not in writeTempFile — so a chmod
-	// between staging and locking is not silently reverted by the rename.
+	// Mode is sampled under the lock, not in writeTempFile, so a chmod between
+	// staging and locking is not silently reverted by the rename.
 	for i := range stagedList {
 		s := &stagedList[i]
 		mode := fs.FileMode(0o644)
@@ -279,7 +226,7 @@ func (c commit) run() error {
 		}
 		if err := os.Chmod(filepath.Clean(s.tmp), mode); err != nil {
 			// Release before cleanup (see the verify path). Already-renamed
-			// files (stagedList[:i]) are committed; the error must name them.
+			// files are committed; the error must name them.
 			release()
 			rem := stagedList[i:]
 			for k := range rem {
@@ -308,8 +255,7 @@ func (c commit) run() error {
 			return fmt.Errorf("chmod %s temp: %w", s.entry.label, err)
 		}
 		if err := os.Rename(s.tmp, s.entry.snap.path); err != nil {
-			// Release before cleanup, as above. wrapRenameErr carries the
-			// committed-sink breadcrumb.
+			// Release before cleanup, as above.
 			release()
 			cleanupOne(s)
 			rem := stagedList[i+1:]

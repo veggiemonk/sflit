@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// planWrite writes content to dir/name (creating parent dirs), failing on error.
 func planWrite(t *testing.T, dir, name, content string) {
 	t.Helper()
 	full := filepath.Join(dir, name)
@@ -33,8 +32,6 @@ func planRead(t *testing.T, dir, name string) string {
 
 func discardLogger() *slog.Logger { return slog.New(nopHandler{}) }
 
-// TestRunPlan_MoveMultipleSameDir is the common case: split one file into
-// several feature files in the same package, in one atomic commit.
 func TestRunPlan_MoveMultipleSameDir(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", `package p
@@ -87,9 +84,8 @@ func Other() {}
 	}
 }
 
-// TestRunPlan_CrossDirSamePackageNotStranded is the key correctness gain over
-// the per-entry stranded check: two sinks in one new package referencing each
-// other are NOT stranded (they land in the same package).
+// Two sinks in one new package referencing each other are NOT stranded — the
+// correctness gain over the per-entry stranded check.
 func TestRunPlan_CrossDirSamePackageNotStranded(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", `package p
@@ -116,8 +112,8 @@ func g() int { return 1 }
 	}
 }
 
-// TestRunPlan_CrossDirStranded: a decl moved to a different package that
-// references a name staying behind is rejected (exit 1).
+// A decl moved to a different package that references a name staying behind is
+// rejected (exit 1).
 func TestRunPlan_CrossDirStranded(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", `package p
@@ -196,7 +192,6 @@ func FilterB() {}
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("runPlan = %v, want substring %q", err, tc.wantErr)
 			}
-			// Nothing written: the sinks must not exist.
 			if _, statErr := os.Stat(filepath.Join(dir, "a.go")); statErr == nil {
 				t.Errorf("a.go was written despite validation failure")
 			}
@@ -204,8 +199,8 @@ func FilterB() {}
 	}
 }
 
-// TestRunPlan_DisjointExitCodes pins overlap/duplicate-sink/sink==source as
-// usage errors (exit 2 per ADR-0002), distinct from unknown-key (operation).
+// Overlap/duplicate-sink/sink==source are usage errors (exit 2 per ADR-0002),
+// distinct from unknown-key (operation).
 func TestRunPlan_DisjointExitCodes(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", "package p\n\nfunc FilterA() {}\n\nfunc FilterB() {}\n")
@@ -221,11 +216,9 @@ func TestRunPlan_DisjointExitCodes(t *testing.T) {
 	}
 }
 
-// TestValidatePlanSinks_CaseAliasedNewSinks pins the up-front usage error
-// (exit 2) when two entries target case-aliased spellings of one
-// not-yet-existing sink (Box.go vs box.go) — a plan-authoring mistake that
-// would otherwise clobber one inode at commit on a case-insensitive volume.
-// The fold lives in the comparison key, so no case-insensitive FS is needed.
+// Two entries targeting case-aliased spellings of one not-yet-existing sink
+// (Box.go vs box.go) are an up-front usage error (exit 2), not a clobber of
+// one inode at commit.
 func TestValidatePlanSinks_CaseAliasedNewSinks(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -243,11 +236,9 @@ func TestValidatePlanSinks_CaseAliasedNewSinks(t *testing.T) {
 	}
 }
 
-// TestDirIdentity_CaseAliasedNewDir pins that two aliased spellings of one
-// not-yet-created package directory (new/ vs New/) yield the same identity, so
-// two sinks the user intends as one new package group together and a
-// cross-reference between them is not falsely flagged stranded. The remainder
-// is case-folded, so this needs no case-insensitive filesystem.
+// Two aliased spellings of one not-yet-created package directory (new/ vs
+// New/) must yield the same identity, so two sinks in one new package group
+// together and a cross-reference between them is not falsely flagged stranded.
 func TestDirIdentity_CaseAliasedNewDir(t *testing.T) {
 	dir := t.TempDir()
 	a := dirIdentity(filepath.Join(dir, "new", "box.go"))
@@ -257,11 +248,9 @@ func TestDirIdentity_CaseAliasedNewDir(t *testing.T) {
 	}
 }
 
-// TestDirIdentity_NormalizationAliasedNewDir is the NFC/NFD sibling of the
-// case test: two new sinks under one accented new package directory spelled NFC
-// vs NFD must group as ONE destination, so a cross-reference between them is
-// not falsely flagged stranded. The remainder is NFC-folded, so this needs no
-// normalization-insensitive filesystem.
+// Two new sinks under one accented new package directory spelled NFC vs NFD
+// must group as ONE destination, so a cross-reference between them is not
+// falsely flagged stranded.
 func TestDirIdentity_NormalizationAliasedNewDir(t *testing.T) {
 	dir := t.TempDir()
 	a := dirIdentity(filepath.Join(dir, "café", "box.go"))   // NFC dir name
@@ -271,8 +260,6 @@ func TestDirIdentity_NormalizationAliasedNewDir(t *testing.T) {
 	}
 }
 
-// TestDirIdentity_DistinctNewDirs is the negative control: two genuinely
-// different new directories must not group together.
 func TestDirIdentity_DistinctNewDirs(t *testing.T) {
 	dir := t.TempDir()
 	a := dirIdentity(filepath.Join(dir, "alpha", "box.go"))
@@ -282,8 +269,8 @@ func TestDirIdentity_DistinctNewDirs(t *testing.T) {
 	}
 }
 
-// TestRunPlan_ConflictRetry: a sibling write between render and commit forces
-// the whole plan to re-run against fresh content (ADR-0002 optimistic txn).
+// A sibling write between render and commit forces the whole plan to re-run
+// against fresh content (ADR-0002 optimistic txn).
 func TestRunPlan_ConflictRetry(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", `package p
@@ -301,8 +288,6 @@ func Other() {}
 			return
 		}
 		fired = true
-		// Change a participating sink after render, before commit: the
-		// pre-image hash no longer matches and the commit conflicts.
 		if err := os.WriteFile(
 			filepath.Join(dir, "a.go"),
 			[]byte("package p\n\nvar x = 1\n"),
@@ -324,8 +309,6 @@ func Other() {}
 	}
 }
 
-// TestRunPlan_CopyCrossDir: copy mode writes only the sinks, leaves the source
-// intact, and verifies the source lock-free.
 func TestRunPlan_CopyCrossDir(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", `package p
@@ -351,11 +334,6 @@ func Shared() int { return 1 }
 	}
 }
 
-// ---------------------------------------------------------------------------
-// F1 — dry-run preview
-
-// TestRunPlanDryRun_NoFilesWritten verifies that runPlanDryRun resolves
-// declarations and reports them in PlanResult without writing any files.
 func TestRunPlanDryRun_NoFilesWritten(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", `package p
@@ -389,28 +367,24 @@ func Other() {}
 	if len(res.Splits[1].Matched) != 1 || res.Splits[1].Matched[0] != "FilterB" {
 		t.Errorf("splits[1].Matched = %v, want [FilterB]", res.Splits[1].Matched)
 	}
-	// DeclarationsRemaining counts the decls not selected (Other stays).
 	if res.DeclarationsRemaining != 1 {
 		t.Errorf("declarations_remaining = %d, want 1", res.DeclarationsRemaining)
 	}
 	if res.Attempts != 1 {
 		t.Errorf("attempts = %d, want 1", res.Attempts)
 	}
-	// Sink files must NOT have been created.
 	if _, err := os.Stat(filepath.Join(dir, "a.go")); err == nil {
 		t.Error("a.go was written by dry-run; must not touch disk")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "b.go")); err == nil {
 		t.Error("b.go was written by dry-run; must not touch disk")
 	}
-	// Source must be unchanged.
 	big := planRead(t, dir, "big.go")
 	if !strings.Contains(big, "func FilterA()") {
 		t.Error("dry-run must not modify source")
 	}
 }
 
-// TestRunPlanDryRun_NilLogger verifies that a nil logger does not panic.
 func TestRunPlanDryRun_NilLogger(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", "package p\n\nfunc Foo() {}\n")
@@ -425,13 +399,11 @@ func TestRunPlanDryRun_NilLogger(t *testing.T) {
 	}
 }
 
-// TestRunPlanDryRun_ValidationError verifies that dry-run propagates usage
-// errors (e.g. invalid plan shape) before touching the filesystem.
+// Dry-run must propagate usage errors before touching the filesystem.
 func TestRunPlanDryRun_ValidationError(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", "package p\n\nfunc Foo() {}\n")
 	t.Chdir(dir)
-	// Empty splits → plan.validate() should fail.
 	plan := Plan{Source: "big.go", Splits: nil}
 	_, err := runPlanDryRun(plan, discardLogger())
 	if err == nil || !strings.Contains(err.Error(), "splits is empty") {
@@ -443,12 +415,6 @@ func TestRunPlanDryRun_ValidationError(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// F3 — same-directory hint
-
-// TestValidatePlanMoveForSameDir_CopyRejected verifies that a plan with
-// move:false and a sink in the source's own directory returns a UsageError
-// whose message names the sink and mentions "move": true.
 func TestValidatePlanMoveForSameDir_CopyRejected(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -475,8 +441,6 @@ func TestValidatePlanMoveForSameDir_CopyRejected(t *testing.T) {
 	}
 }
 
-// TestValidatePlanMoveForSameDir_MoveAllowed verifies that move:true with a
-// same-directory sink is accepted.
 func TestValidatePlanMoveForSameDir_MoveAllowed(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -491,8 +455,6 @@ func TestValidatePlanMoveForSameDir_MoveAllowed(t *testing.T) {
 	}
 }
 
-// TestValidatePlanMoveForSameDir_CrossDirCopyAllowed verifies that move:false
-// with a sink in a different directory is accepted.
 func TestValidatePlanMoveForSameDir_CrossDirCopyAllowed(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -507,7 +469,6 @@ func TestValidatePlanMoveForSameDir_CrossDirCopyAllowed(t *testing.T) {
 	}
 }
 
-// TestRunPlan_SameDirCopyHint verifies the F3 hint surfaces through runPlan.
 func TestRunPlan_SameDirCopyHint(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", "package p\n\nfunc Foo() {}\n")
@@ -530,10 +491,6 @@ func TestRunPlan_SameDirCopyHint(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// F4 — 1-based entry numbering
-
-// TestPlanEntryErr_OneBased pins that planEntryErr uses 1-based indexing.
 func TestPlanEntryErr_OneBased(t *testing.T) {
 	err := planEntryErr(0, "sink.go", errors.New("boom"))
 	if !strings.Contains(err.Error(), "plan entry 1") {
@@ -545,11 +502,9 @@ func TestPlanEntryErr_OneBased(t *testing.T) {
 	}
 }
 
-// TestValidatePlanSinks_OneBased pins 1-based numbering in validatePlanSinks.
 func TestValidatePlanSinks_OneBased(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
-	// Two entries targeting the same sink → "entries 1 and 2".
 	plan := Plan{
 		Source: src,
 		Move:   true,
@@ -567,8 +522,6 @@ func TestValidatePlanSinks_OneBased(t *testing.T) {
 	}
 }
 
-// TestValidatePlanKeysDisjoint_OneBased pins 1-based numbering in
-// validatePlanKeysDisjoint.
 func TestValidatePlanKeysDisjoint_OneBased(t *testing.T) {
 	entries := []splitEntry{
 		{op: renderOp{SinkPath: "a.go"}, keys: []string{"Foo"}},
@@ -583,16 +536,13 @@ func TestValidatePlanKeysDisjoint_OneBased(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// F5 — optional per-entry header field
-
 const headerSrc = `package p
 
 func Foo() {}
 `
 
-// TestPlanSplit_HeaderNewSink verifies that a non-empty Header is injected as a
-// file comment before the package clause when the sink is being created fresh.
+// A non-empty Header is injected as a file comment before the package clause
+// when the sink is created fresh.
 func TestPlanSplit_HeaderNewSink(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", headerSrc)
@@ -618,16 +568,13 @@ func TestPlanSplit_HeaderNewSink(t *testing.T) {
 	}
 }
 
-// TestPlanSplit_HeaderExistingSinkIgnored verifies that when the sink already
-// exists, the Header field is silently ignored.
+// When the sink already exists, the Header field is silently ignored.
 func TestPlanSplit_HeaderExistingSinkIgnored(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", headerSrc)
 	planWrite(t, dir, "foo.go", "package p\n\nvar X = 1\n")
 	t.Chdir(dir)
 
-	// Use move:true targeting the pre-existing foo.go to test that Header is
-	// ignored for an existing sink.
 	plan := Plan{
 		Source: "big.go",
 		Move:   true,

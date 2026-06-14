@@ -27,8 +27,6 @@ var goldenDir = func() string {
 	return filepath.Join(wd, "testdata", "golden")
 }()
 
-// checkGolden compares got against the named golden file, rewriting it
-// instead when -update is set.
 func checkGolden(t *testing.T, name string, got []byte) {
 	t.Helper()
 	path := filepath.Join(goldenDir, name)
@@ -62,8 +60,7 @@ func TestGoldenToolSchema(t *testing.T) {
 	checkGolden(t, "tool_schema.json", toolSchemaJSON())
 }
 
-// TestGoldenJSONMove pins the full -json success payload through the real
-// CLI. Relative paths via t.Chdir keep the payload machine-independent.
+// Relative paths via t.Chdir keep the payload machine-independent.
 func TestGoldenJSONMove(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\nfunc FilterA() int { return 1 }\n\nfunc FilterB() int { return 2 }\n\nfunc Other() int { return 3 }\n"
@@ -85,10 +82,7 @@ func TestGoldenJSONMove(t *testing.T) {
 	checkGolden(t, "json_move.json", stdout.Bytes())
 }
 
-// TestGoldenJSONError pins the full -json failure payload (the {error, kind,
-// attempts} object) through the real CLI for a no_match failure — the
-// agent-facing error contract, so its bytes must not drift unintentionally.
-// The bare stderr line is asserted absent: -json routes the failure to stdout.
+// Stderr is asserted absent: -json routes the failure to stdout.
 func TestGoldenJSONError(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\nfunc Other() int { return 3 }\n"

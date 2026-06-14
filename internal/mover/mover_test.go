@@ -9,8 +9,6 @@ import (
 )
 
 func TestRun_EndToEnd_CopyRegex(t *testing.T) {
-	// Copy targets another directory: a same-directory copy is rejected
-	// because the source keeps the declarations (see TestRun_SameDirCopyBail).
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
 	sink := filepath.Join(dir, "sub", "small.go")

@@ -13,17 +13,6 @@ import (
 	"path/filepath"
 )
 
-// topLevelNodes yields each top-level declaration node of f paired with the
-// keyword token that introduces it: token.FUNC for a *ast.FuncDecl, and the
-// enclosing GenDecl's token (token.TYPE / token.VAR / token.CONST) for each
-// *ast.TypeSpec or *ast.ValueSpec it contains. Import declarations are skipped
-// — they are carried and re-resolved by goimports, never part of the
-// package-name or reference walks.
-//
-// The token is the minimal parent context a spec needs to spell a var/const
-// selector key ([specKeys]) without re-deriving its GenDecl. It is the single
-// top-level walk shared by [validateImportAliases], [validateStrandedRefs],
-// [buildPlanDest], and analyze's fact collector.
 func topLevelNodes(f *ast.File) iter.Seq2[token.Token, ast.Node] {
 	return func(yield func(token.Token, ast.Node) bool) {
 		for _, d := range f.Decls {
@@ -46,10 +35,10 @@ func topLevelNodes(f *ast.File) iter.Seq2[token.Token, ast.Node] {
 	}
 }
 
-// fileSnapshot records the content hash of the exact bytes a parse ran on.
-// The commit step re-reads the file and compares sums to detect concurrent
-// writers (ADR-0001). exists=false means the file was absent at parse time
-// and must still be absent at commit.
+// fileSnapshot records the content hash of the bytes a parse ran on; the commit
+// step re-reads and compares sums to detect concurrent writers (ADR-0001).
+// exists=false means the file was absent at parse time and must still be absent
+// at commit.
 type fileSnapshot struct {
 	path   string
 	sum    [sha256.Size]byte
@@ -60,15 +49,11 @@ func newFileSnapshot(path string, data []byte) fileSnapshot {
 	return fileSnapshot{path: path, sum: sha256.Sum256(data), exists: true}
 }
 
-// parseGoFile parses a Go source file with comments into a fresh FileSet, which
-// must be used for all subsequent position lookups (source and sink each get
-// their own; see parseGoFileIfExists). Hash and AST come from one read so the
-// snapshot matches what was parsed, for commit-time verify.
-//
-// Only the write-target snapshot path is canonicalized (through canonicalPath)
-// so the commit atom locks, verifies, and renames the real inode rather than a
-// symlink spelling. The read and parse keep the caller's spelling, which feeds
-// go/printer positions and analyze's file prefix.
+// parseGoFile parses a Go source file with comments into a fresh FileSet. Only
+// the snapshot path is canonicalized (through canonicalPath) so the commit atom
+// locks, verifies, and renames the real inode rather than a symlink spelling;
+// the read and parse keep the caller's spelling, which feeds go/printer
+// positions and analyze's file prefix.
 func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	src, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -89,14 +74,9 @@ func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 }
 
 // parseGoFileIfExists is like parseGoFile but returns nil ASTs and an
-// exists=false snapshot when the file does not exist. Any other error is
-// returned. The sink uses its own FileSet so position-based line heuristics
-// in go/printer remain per-file when sink and moved decls are rendered
-// separately.
-//
-// The not-yet-existing-sink snapshot path is canonicalized too, so two aliased
-// spellings of one new sink target one inode at commit — matching the exists
-// branch parseGoFile already canonicalizes.
+// exists=false snapshot when the file does not exist. The not-yet-existing-sink
+// snapshot path is canonicalized too, so two aliased spellings of one new sink
+// target one inode at commit.
 func parseGoFileIfExists(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	fset, file, snap, err := parseGoFile(path)
 	if err != nil {

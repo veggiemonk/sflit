@@ -9,17 +9,13 @@ import (
 	"strings"
 )
 
-// newSplitCommit builds the N+1-file commit for one split, the single source of
-// the commit's entry shape for both single-shot (N=1) and batch (N).
+// newSplitCommit builds the N+1-file commit for one split (N=1 and N alike).
 //
-// Every sink is written first, then — on move — the rewritten source last: a
-// failure after the sinks renamed leaves duplicates but never data loss, and
-// the src entry's rename error names the already committed sinks for recovery.
-// On copy the source is verify-only (lock-free, never written; ADR-0001
-// Amendment 2).
-//
-// Entry labels are the role, not the path: the breadcrumbs append the path
-// themselves, so a path-bearing label would double it up.
+// Sinks are written first, then — on move — the rewritten source last: a
+// failure after the sinks renamed leaves duplicates but never data loss. On
+// copy the source is verify-only (lock-free, never written; ADR-0001
+// Amendment 2). Entry labels are the role, not the path, so the breadcrumbs
+// that append the path do not double it up.
 func newSplitCommit(move bool, src renderedFile, sinks []renderedFile) commit {
 	entries := make([]commitEntry, 0, len(sinks)+1)
 	sinkPaths := make([]string, len(sinks))
@@ -44,8 +40,6 @@ func newSplitCommit(move bool, src renderedFile, sinks []renderedFile) commit {
 		})
 	}
 	if !move {
-		// Copy verifies the source lock-free, never locking it (so no source
-		// sidecar in a read-only tree such as the cache).
 		return commit{entries: entries, verifyOnly: []fileSnapshot{src.snap}}
 	}
 	noun := "sink"

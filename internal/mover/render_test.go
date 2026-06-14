@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// renderFiles renders both halves of one op — a test convenience around
-// renderSource + renderSink. Production renders them separately in runSplit
-// (and never renders the source on copy), so this lives with the tests.
 func renderFiles(op renderOp) ([]byte, []byte, error) {
 	srcBytes, err := renderSource(op)
 	if err != nil {
@@ -46,9 +43,6 @@ func Bar() {}
 	}
 }
 
-// TestRender_NewSinkInheritsBuildConstraint pins the carry side of the decided
-// behavior change: a new sink rendered from a build-constrained source receives
-// the source's //go:build line, placed before the package clause.
 func TestRender_NewSinkInheritsBuildConstraint(t *testing.T) {
 	fset, src := mustParse(t, "//go:build linux\n\npackage p\n\nfunc Foo() {}\nfunc Bar() {}\n")
 	ms, _ := selectDecls(src, Config{Regex: "^Foo", Move: true})
@@ -83,10 +77,9 @@ func TestStripPackageClause_StripsClause(t *testing.T) {
 }
 
 func TestStripPackageClause_NoNewlineErrorsNotDrops(t *testing.T) {
-	// A printed *ast.File always terminates its package clause with a newline.
-	// A "package X" with no trailing newline is an impossible state; it must
-	// fail loud rather than return nil, which would silently drop every moved
-	// declaration and report success (HIGH #1).
+	// "package X" with no trailing newline is impossible from a printed
+	// *ast.File; it must fail loud, not return nil and drop every moved
+	// declaration while reporting success (HIGH #1).
 	body, err := stripPackageClause([]byte("package p"))
 	if err == nil {
 		t.Fatalf("expected error for package clause without newline, got body %q", body)
@@ -94,9 +87,6 @@ func TestStripPackageClause_NoNewlineErrorsNotDrops(t *testing.T) {
 }
 
 func TestStripPackageClause_NoClauseErrorsNotDrops(t *testing.T) {
-	// printNode always emits a package clause for a valid *ast.File; its
-	// absence is an impossible state that must fail loud, not pass content
-	// through (or drop it) silently.
 	body, err := stripPackageClause([]byte("func Foo() {}\n"))
 	if err == nil {
 		t.Fatalf("expected error for bytes without package clause, got body %q", body)

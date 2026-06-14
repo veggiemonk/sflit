@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// requireSymlink creates a symlink, skipping the test when the platform/volume
-// does not support them (e.g. unprivileged Windows).
 func requireSymlink(t *testing.T, oldname, newname string) {
 	t.Helper()
 	if err := os.Symlink(oldname, newname); err != nil {
@@ -15,9 +13,6 @@ func requireSymlink(t *testing.T, oldname, newname string) {
 	}
 }
 
-// TestCanonicalPath_ResolvesSymlinkedFile pins that two spellings of one
-// symlinked target — the real file and a symlink to it — canonicalize to one
-// path, so the commit atom locks and renames the real inode.
 func TestCanonicalPath_ResolvesSymlinkedFile(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.go")
@@ -40,10 +35,6 @@ func TestCanonicalPath_ResolvesSymlinkedFile(t *testing.T) {
 	}
 }
 
-// TestCanonicalPath_ResolvesSymlinkedParentForNewSink pins that a NOT-YET-
-// EXISTING sink under a symlinked directory canonicalizes through the
-// directory symlink: the real-dir and link-dir spellings of a new file
-// resolve to one path (parent dir + base resolution).
 func TestCanonicalPath_ResolvesSymlinkedParentForNewSink(t *testing.T) {
 	dir := t.TempDir()
 	realDir := filepath.Join(dir, "real")
@@ -66,9 +57,6 @@ func TestCanonicalPath_ResolvesSymlinkedParentForNewSink(t *testing.T) {
 	}
 }
 
-// TestParseGoFile_CanonicalizesSymlinkPath pins that the snapshot a parse
-// produces carries the real path, not the symlink spelling, so every commit
-// step (lock identity, verify re-read, rename) operates on the real inode.
 func TestParseGoFile_CanonicalizesSymlinkPath(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.go")
@@ -91,9 +79,6 @@ func TestParseGoFile_CanonicalizesSymlinkPath(t *testing.T) {
 	}
 }
 
-// TestParseGoFileIfExists_CanonicalizesNewSinkUnderSymlinkedDir pins that a
-// not-yet-existing sink under a symlinked directory gets a canonicalized
-// snapshot path (exists=false branch), so two aliased plans target one inode.
 func TestParseGoFileIfExists_CanonicalizesNewSinkUnderSymlinkedDir(t *testing.T) {
 	dir := t.TempDir()
 	realDir := filepath.Join(dir, "real")
@@ -120,10 +105,8 @@ func TestParseGoFileIfExists_CanonicalizesNewSinkUnderSymlinkedDir(t *testing.T)
 	}
 }
 
-// TestCommit_SymlinkedSourceWritesRealInodeKeepsLink is the behavioral
-// acceptance: committing a source parsed through a symlink writes the real
-// inode and leaves the symlink intact (a rename onto the symlink spelling
-// would instead replace the link with a regular file).
+// A rename onto the symlink spelling would replace the link with a regular
+// file; the commit must instead write the real inode and leave the link.
 func TestCommit_SymlinkedSourceWritesRealInodeKeepsLink(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real.go")

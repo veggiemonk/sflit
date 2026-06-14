@@ -35,9 +35,8 @@ func TestLockAcquireReleaseReacquire(t *testing.T) {
 	if err := release(); err != nil {
 		t.Fatalf("release 2: %v", err)
 	}
-	// Release unlinks the sidecar on unix. On windows it is left behind:
-	// deleting an open file needs POSIX delete semantics (best-effort
-	// platform, ADR-0001 Amendment 1).
+	// Release unlinks the sidecar on unix; on windows it is left behind
+	// (deleting an open file needs POSIX delete semantics).
 	_, err = os.Stat(lockPath(target))
 	if runtime.GOOS == "windows" {
 		if err != nil {
@@ -48,10 +47,9 @@ func TestLockAcquireReleaseReacquire(t *testing.T) {
 	}
 }
 
-// TestLockReleaseIdempotent pins the sync.Once guard on release: a second
-// call must be a no-op returning nil — in particular it must NOT run
-// removeLockFile again, which would unlink the *next* holder's sidecar
-// without holding the lock and reopen the two-winners race.
+// A second release call must be a no-op: running removeLockFile again would
+// unlink the next holder's sidecar without holding the lock, reopening the
+// two-winners race.
 func TestLockReleaseIdempotent(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "a.go")
 	release1, err := acquireFileLock(target)
@@ -62,7 +60,6 @@ func TestLockReleaseIdempotent(t *testing.T) {
 		t.Fatalf("release 1: %v", err)
 	}
 
-	// A second holder now owns a fresh sidecar.
 	release2, err := acquireFileLock(target)
 	if err != nil {
 		t.Fatalf("acquire 2: %v", err)
@@ -80,13 +77,10 @@ func TestLockReleaseIdempotent(t *testing.T) {
 	}
 }
 
-// TestLockUnlinkNoTwoWinners regresses the two-winners race: release
-// unlinks the sidecar, so a waiter granted the lock on the now-dead inode
-// must detect it and retry instead of proceeding while a third acquirer
-// holds a lock on the freshly created sidecar. Goroutines loop
-// acquire/release so unlinks constantly interleave with blocked waiters;
-// the atomic occupancy counter detects any overlap (atomics because the
-// race detector cannot see the happens-before edge a kernel lock provides).
+// Two-winners race: release unlinks the sidecar, so a waiter granted the
+// lock on the now-dead inode must detect it and retry rather than proceed
+// alongside a third acquirer holding the fresh sidecar. Atomics, not the
+// race detector, which cannot see the happens-before edge of a kernel lock.
 func TestLockUnlinkNoTwoWinners(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "a.go")
 	var inCritical atomic.Int32
@@ -113,11 +107,9 @@ func TestLockUnlinkNoTwoWinners(t *testing.T) {
 	wg.Wait()
 }
 
-// TestLockMutualExclusion drives the lock from concurrent goroutines, each
-// with its own file descriptor (flock/LockFileEx exclude between fds, not
-// just between processes). An atomic occupancy counter detects any overlap
-// inside the critical section; atomics are used because the race detector
-// cannot see the happens-before edge a kernel lock provides.
+// Each goroutine holds its own fd (flock/LockFileEx exclude between fds, not
+// just processes). Atomics, not the race detector, which cannot see the
+// happens-before edge of a kernel lock.
 func TestLockMutualExclusion(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "a.go")
 	var inCritical, total atomic.Int32

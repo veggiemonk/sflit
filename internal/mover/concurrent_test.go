@@ -13,11 +13,10 @@ import (
 	"time"
 )
 
-// TestConcurrentFanOut is ADR-0001's acceptance scenario: N concurrent
-// -move invocations with disjoint regexes on one source, no external
-// coordination. Every declaration must exist exactly once across the
-// package afterwards — the silent-corruption failure mode was a lost
-// update resurrecting moved declarations in the source.
+// ADR-0001's acceptance scenario: N concurrent -move invocations with disjoint
+// regexes on one source, no external coordination. Every declaration must
+// exist exactly once afterwards — the failure mode was a lost update
+// resurrecting moved declarations in the source.
 func TestConcurrentFanOut(t *testing.T) {
 	groups := []string{"Filter", "Render", "Store", "Parse", "Build", "Merge", "Split", "Clean"}
 	dir := t.TempDir()
@@ -37,11 +36,10 @@ func TestConcurrentFanOut(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// First-attempt barrier: no run may commit until every run has parsed
-	// the original source. The first committer then invalidates all other
-	// snapshots, so at least len(groups)-1 runs MUST observe a conflict —
-	// contention is guaranteed even on serialized hardware, where the test
-	// would otherwise silently degrade to exercising the sequential path.
+	// First-attempt barrier: no run may commit until every run has parsed the
+	// original source, so the first committer invalidates all other snapshots
+	// and at least len(groups)-1 runs MUST observe a conflict — without it the
+	// test silently degrades to the sequential path on serialized hardware.
 	var parseBarrier sync.WaitGroup
 	parseBarrier.Add(len(groups))
 	results := make([]Result, len(groups))
@@ -63,9 +61,8 @@ func TestConcurrentFanOut(t *testing.T) {
 				Sink:   filepath.Join(dir, strings.ToLower(g)+".go"),
 				Regex:  "^" + g,
 				Move:   true,
-				// Worst case every commit invalidates all in-flight
-				// runs, so rounds can reach len(groups); leave headroom
-				// over the default bound.
+				// Worst case every commit invalidates all in-flight runs, so
+				// rounds can reach len(groups); leave headroom.
 				Retries: 4 * len(groups),
 				testHookBeforeCommit: func() {
 					if firstAttempt {
@@ -137,11 +134,10 @@ func TestConcurrentFanOut(t *testing.T) {
 	}
 }
 
-// TestConcurrentSameSink drives fully overlapping lock sets: every run
-// moves a different group from one source into the SAME sink, so all of
-// them contend on both sidecar locks and every commit rewrites the file the
-// others are about to append to. The disjoint-sink fan-out never stresses
-// ordered two-lock acquisition with identical pairs; this does.
+// Every run moves a different group into the SAME sink, so all contend on both
+// sidecar locks and every commit rewrites the file the others are about to
+// append to — stressing ordered two-lock acquisition with identical pairs,
+// which the disjoint-sink fan-out never does.
 func TestConcurrentSameSink(t *testing.T) {
 	groups := []string{"Filter", "Render", "Store", "Parse"}
 	dir := t.TempDir()
@@ -165,8 +161,6 @@ func TestConcurrentSameSink(t *testing.T) {
 	for i, g := range groups {
 		wg.Go(func() {
 			firstAttempt := true
-			// See TestConcurrentFanOut: a run dying pre-commit must not
-			// deadlock the barrier.
 			defer func() {
 				if firstAttempt {
 					firstAttempt = false
@@ -241,20 +235,11 @@ func TestConcurrentSameSink(t *testing.T) {
 	}
 }
 
-// TestCommitPicksModeUnderLock pins that the mode of the committed file
-// reflects a chmod that lands between writeTemp's stat and the rename.
-// writeTemp stats the target before locking and chmods the temp to that
-// mode; if a chmod races in after that stat but before the rename, the
-// rename overwrites the target with the old mode — silently reverting it.
-// The fix: stat-under-lock inside the commit window, Chmod the temp, then
-// rename.
-//
-// The test calls commit.run directly (not via Run) so the goroutine
-// enters writeTemp → lockAll without passing through the pre-commit hook
-// which fires before writeTemp. The sidecar is held externally so the
-// goroutine blocks after staging the temp (writeTemp done, stat done,
-// temp chmoded to 0644). We then chmod the target to 0600 and release.
-// Without the fix the committed file is 0644; with the fix it is 0600.
+// The committed file's mode must reflect a chmod that lands between writeTemp's
+// stat and the rename: without stat-under-lock, the rename reverts the target
+// to the pre-chmod mode. The sidecar is held externally so the goroutine blocks
+// after staging (temp chmoded to 0644); we then chmod the target to 0600 and
+// release — without the fix the committed file is 0644, with it 0600.
 func TestCommitPicksModeUnderLock(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod semantics differ on windows")
@@ -263,7 +248,6 @@ func TestCommitPicksModeUnderLock(t *testing.T) {
 	src := filepath.Join(dir, "a.go")
 	sink := filepath.Join(dir, "b.go")
 
-	// Pre-create both files. src has a snapshot so verify passes.
 	snap := snapshotted(t, src, "src-content")
 	if err := os.WriteFile(filepath.Clean(sink), []byte("sink-content"), 0o644); err != nil {
 		t.Fatal(err)
@@ -281,18 +265,13 @@ func TestCommitPicksModeUnderLock(t *testing.T) {
 	var commitErr error
 	go func() {
 		defer close(done)
-		// Signal just before entering the commit so the main goroutine knows
-		// writeTemp has run and the temp already carries the pre-chmod mode.
 		close(blocked)
 		commitErr = newMoveCommit(snap, []byte("new-src"), sinkSnap, []byte("new-sink")).run()
 	}()
 
 	<-blocked
-	// Give the goroutine time to reach lockAll (writeTemp completes fast;
-	// 50 ms is ample for any scheduler latency without introducing a race).
 	time.Sleep(50 * time.Millisecond)
 
-	// chmod after writeTemp has sampled 0644 and chmoded the temp to 0644.
 	if err := os.Chmod(sink, 0o600); err != nil {
 		t.Fatalf("chmod sink: %v", err)
 	}
@@ -316,11 +295,8 @@ func TestCommitPicksModeUnderLock(t *testing.T) {
 	}
 }
 
-// TestCommitBlocksOnHeldLock pins the commit/lock interaction
-// deterministically, with no reliance on scheduler parallelism: while the
-// sink's sidecar lock is held externally, a run that has rendered and is
-// entering commit must block; once the lock is released it must complete
-// without ever having observed a conflict.
+// While the sink's sidecar lock is held externally, a run entering commit must
+// block; once the lock is released it must complete without observing a conflict.
 func TestCommitBlocksOnHeldLock(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -354,9 +330,8 @@ func TestCommitBlocksOnHeldLock(t *testing.T) {
 	}()
 
 	<-reachedCommit
-	// The run is past render, heading into lockAll on the held sidecar.
-	// Without the lock it completes in single-digit milliseconds, so a
-	// bounded wait distinguishes blocking from racing ahead.
+	// Without the held lock the run completes in single-digit ms, so a bounded
+	// wait distinguishes blocking from racing ahead.
 	select {
 	case <-done:
 		t.Fatal("commit completed while the sink lock was held externally")
@@ -378,12 +353,10 @@ func TestCommitBlocksOnHeldLock(t *testing.T) {
 	}
 }
 
-// TestOrphanSinkDirCleanedOnFailure pins that a new directory tree created by
-// writeTemp (for a sink whose parent dirs did not yet exist) is removed on every
-// failure path. A leaked directory is a go-build hazard: "go build ./..." sees a
-// package-less directory and may error. The hook mutates the source on every
-// attempt so all Retries+1 attempts conflict; after giving up, the sink dir
-// must not exist.
+// A new directory tree created by writeTemp (for a sink whose parent dirs did
+// not exist) must be removed on every failure path — a leaked package-less
+// directory is a `go build ./...` hazard. The hook mutates the source every
+// attempt so all conflict; after giving up, the sink dir must not exist.
 func TestOrphanSinkDirCleanedOnFailure(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -418,15 +391,13 @@ func TestOrphanSinkDirCleanedOnFailure(t *testing.T) {
 		t.Fatalf("want gave-up error, got %v", err)
 	}
 
-	// The first missing ancestor of sink was dir/sub — it must not exist.
 	if _, statErr := os.Stat(filepath.Join(dir, "sub")); !os.IsNotExist(statErr) {
 		t.Errorf("orphan sink dir left behind after failed commit: %v", statErr)
 	}
 }
 
 // waitForGlob polls until pattern matches at least one path and returns the
-// first match. Used to observe a staged temp from outside the committing
-// goroutine without a hook inside the staging loop.
+// first match.
 func waitForGlob(t *testing.T, pattern string) string {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -444,16 +415,11 @@ func waitForGlob(t *testing.T, pattern string) string {
 	return ""
 }
 
-// TestOrphanSinkDirCleanedOnChmodFailure pins the release-before-cleanup
-// order on the in-window failure paths (chmod/rename), mirroring the verify
-// path: the sidecar lock lives in the sink's directory, so cleaning up while
-// the lock is still held makes removeCreatedDirTree fail ENOTEMPTY on the
-// sidecar and orphans the freshly created tree — the deferred release
-// unlinks the sidecar too late. The src sidecar is held externally so
-// run parks in lockAll after staging; deleting the staged sink temp
-// out from under it makes the in-window chmod fail ENOENT and drives the
-// cleanup path. TestOrphanSinkDirCleanedOnFailure covers only the
-// verify-failure path.
+// The sidecar lock lives in the sink's directory, so cleaning up an in-window
+// failure (chmod/rename) while the lock is still held makes removeCreatedDirTree
+// fail ENOTEMPTY on the sidecar and orphans the tree — release must precede
+// cleanup. The src sidecar is held externally so run parks in lockAll after
+// staging; deleting the staged sink temp makes the in-window chmod fail ENOENT.
 func TestOrphanSinkDirCleanedOnChmodFailure(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.go")
@@ -475,8 +441,8 @@ func TestOrphanSinkDirCleanedOnChmodFailure(t *testing.T) {
 		commitErr = newMoveCommit(snap, []byte("new-src"), fileSnapshot{path: sink}, []byte("new-sink")).run()
 	}()
 
-	// run stages temps before locking; the held src sidecar keeps it
-	// parked in lockAll, so the staged sink temp can be deleted race-free.
+	// The held src sidecar keeps run parked in lockAll, so the staged sink temp
+	// can be deleted race-free.
 	sinkTmp := waitForGlob(t, filepath.Join(dir, "sub", "new", "x.go.tmp*"))
 	if rmErr := os.Remove(sinkTmp); rmErr != nil {
 		t.Fatalf("remove staged sink temp: %v", rmErr)
@@ -495,14 +461,10 @@ func TestOrphanSinkDirCleanedOnChmodFailure(t *testing.T) {
 	noTempLitter(t, dir)
 }
 
-// TestWritePair_ChmodFailureNamesCommittedSink pins the breadcrumb on the
-// post-sink-commit chmod path: once the sink rename has landed, ANY later
-// failure must say what already committed — in move mode the declarations
-// now exist in both files and a bare chmod error gives no hint that a re-run
-// will collide on the sink. The old writePair had no failure point between
-// the two renames; the per-entry chmod under the lock in run introduced one. Same
-// forced schedule as TestOrphanSinkDirCleanedOnChmodFailure, but deleting
-// the staged SRC temp so entry 1's chmod fails after entry 0 (sink) renamed.
+// Once the sink rename has landed, any later failure must name what already
+// committed — in move mode the declarations now exist in both files and a bare
+// chmod error gives no hint that a re-run will collide on the sink. Deletes the
+// staged SRC temp so entry 1's chmod fails after entry 0 (sink) renamed.
 func TestWritePair_ChmodFailureNamesCommittedSink(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "a.go")
@@ -550,11 +512,8 @@ func TestWritePair_ChmodFailureNamesCommittedSink(t *testing.T) {
 	noTempLitter(t, dir)
 }
 
-// TestRunGaveUpReportsAttempts pins Result.Attempts on the exhausted-retries
-// path: a run that gave up burned retries+1 attempts, and the Result must
-// say so — the field exists for orchestrator observability, and the give-up
-// case is where it matters most. The hook mutates the source before every
-// commit, so every attempt conflicts.
+// A run that gave up must report retries+1 in Result.Attempts. The hook
+// mutates the source before every commit, so every attempt conflicts.
 func TestRunGaveUpReportsAttempts(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")

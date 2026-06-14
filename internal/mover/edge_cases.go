@@ -9,11 +9,6 @@ import (
 	"strings"
 )
 
-// buildConstraintComments yields each //go:build or "// +build" comment that
-// precedes the package clause — the file-level build constraints. It is the one
-// walk behind both the validation path (buildConstraintLinesFromAST, text only)
-// and analyze's constraint collector (collectConstraints, which also needs each
-// comment's line via fset), so the two cannot disagree on which lines count.
 func buildConstraintComments(file *ast.File) iter.Seq[*ast.Comment] {
 	return func(yield func(*ast.Comment) bool) {
 		if file == nil {
@@ -43,13 +38,10 @@ func buildConstraintLinesFromAST(file *ast.File) []string {
 }
 
 // filenameImpliedConstraints returns the build constraints a Go filename
-// implies through its _GOOS / _GOARCH / _test suffixes, derived from the name
-// alone with no //go:build line. It mirrors go/build's goodOSArchFile grammar;
-// the returned tokens are sorted so two filenames compare as sets.
-// validateBuildConstraints uses it to reject moving a file-name-constrained
-// declaration into a sink whose name implies a different constraint set — a
-// hole the //go:build-line check alone misses, since the sink cannot be renamed
-// to carry the suffix.
+// implies through its _GOOS / _GOARCH / _test suffixes. It mirrors go/build's
+// goodOSArchFile grammar; returned tokens are sorted so two filenames compare as
+// sets. This catches a hole the //go:build-line check alone misses: the sink
+// cannot be renamed to carry the suffix.
 func filenameImpliedConstraints(path string) []string {
 	name := filepath.Base(path)
 	name, _, _ = strings.Cut(name, ".")
@@ -150,12 +142,10 @@ func fileImportsC(file *ast.File) bool {
 	return false
 }
 
-// travellingDirectives reports whether any comment group travelling with
-// the extracted declarations carries a //go:embed or //go:linkname
-// directive. Both are file-sensitive: each requires a file-scoped blank
-// import in the file carrying it (`_ "embed"` / `_ "unsafe"`), embed
-// patterns resolve relative to the file's directory, and linkname binds a
-// symbol of the file's package.
+// travellingDirectives reports //go:embed or //go:linkname directives among the
+// travelling comments. Both are file-sensitive: each needs a file-scoped blank
+// import (`_ "embed"` / `_ "unsafe"`), embed patterns resolve relative to the
+// file's directory, and linkname binds a symbol of the file's package.
 func travellingDirectives(extracted []extraction) (embed, linkname bool) {
 	for _, e := range extracted {
 		for _, cg := range e.LeadComms {
@@ -172,8 +162,7 @@ func travellingDirectives(extracted []extraction) (embed, linkname bool) {
 	return embed, linkname
 }
 
-// isDirective reports whether text is the //go:<name> compiler directive —
-// exact name match, so "//go:embedded" does not read as embed.
+// isDirective requires an exact name match, so "//go:embedded" does not read as embed.
 func isDirective(text, name string) bool {
 	rest, ok := strings.CutPrefix(text, "//go:"+name)
 	return ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t')

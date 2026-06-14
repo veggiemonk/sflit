@@ -8,14 +8,13 @@ import (
 
 // renderOp holds the inputs of one split operation, ready to render.
 //
-// SrcFile is the source AST exactly as parsed; [renderOp.applyMove] is the only
-// thing that mutates it, and Run calls it only after validateRenderOp succeeds,
-// so a validation failure leaves the parsed source untouched.
+// [renderOp.applyMove] is the only thing that mutates SrcFile, and Run calls it
+// only after validateRenderOp succeeds, so a validation failure leaves the
+// parsed source untouched.
 //
-// OrigSink (the sink AST as parsed from disk, nil when SinkIsNew) keeps its own
-// SinkFset because go/printer's line-gap heuristics are per-file: rendering
-// OrigSink and MovedFile through different FileSets avoids the cross-file
-// misordering that arises when both share one fset.
+// OrigSink keeps its own SinkFset because go/printer's line-gap heuristics are
+// per-file: rendering OrigSink and MovedFile through different FileSets avoids
+// the cross-file misordering that arises when both share one fset.
 type renderOp struct {
 	Fset              *token.FileSet
 	SinkFset          *token.FileSet
@@ -26,7 +25,7 @@ type renderOp struct {
 	SrcPath           string
 	SinkPath          string
 	Selection         string
-	Header            string // optional file-comment for new sinks (F5)
+	Header            string
 	extracted         []extraction
 	OrigSinkDeclCount int
 	SinkIsNew         bool
@@ -38,7 +37,7 @@ func buildRenderOp(
 	sinkFset *token.FileSet,
 	srcPath, sinkPath string,
 	src *ast.File,
-	sink *ast.File, // may be nil when sink file does not yet exist
+	sink *ast.File,
 	extracted []extraction,
 	move bool,
 ) renderOp {
@@ -51,11 +50,10 @@ func buildRenderOp(
 			moved.Comments = append(moved.Comments, e.LeadComms...)
 		}
 	}
-	// go/printer interleaves comments with nodes strictly by position, so
-	// decls must be in source position order like the comments below —
-	// extraction emits synthetic (group-narrowed) matches first regardless
-	// of where their group sits in the source. syntheticGenDecl anchors its
-	// TokPos at spec.Pos()-1, so position sort is well-defined.
+	// go/printer interleaves comments with nodes strictly by position, so both
+	// decls and comments must be sorted into source position order — extraction
+	// emits synthetic (group-narrowed) matches first regardless of source order.
+	// syntheticGenDecl anchors TokPos at spec.Pos()-1, so the sort is well-defined.
 	if len(moved.Decls) > 1 {
 		sort.SliceStable(moved.Decls, func(i, j int) bool {
 			return moved.Decls[i].Pos() < moved.Decls[j].Pos()
@@ -67,8 +65,8 @@ func buildRenderOp(
 		})
 	}
 
-	// SinkFile is the merged view used only for validation (collision /
-	// empty-selection checks). The renderer never consumes it.
+	// SinkFile is the merged view used only for validation; the renderer never
+	// consumes it.
 	var sinkFile *ast.File
 	origCount := 0
 	if sinkIsNew {
@@ -98,8 +96,6 @@ func buildRenderOp(
 	}
 }
 
-// opVerb names the operation for user-facing messages: move or copy, the
-// glossary's only operation verbs (UBIQUITOUS_LANGUAGE.md).
 func (p renderOp) opVerb() string {
 	if p.Move {
 		return "move"
@@ -108,19 +104,14 @@ func (p renderOp) opVerb() string {
 }
 
 // applyMove commits the move to the source AST: the only place in the pipeline
-// that mutates the parsed source. No-op on copy (the sink still receives the
-// synthetic split-out specs, but the source AST keeps everything). Run calls
-// applyMove after validateRenderOp, so a validation failure leaves the parsed
-// source untouched.
+// that mutates the parsed source. No-op on copy. Run calls it after
+// validateRenderOp, so a validation failure leaves the parsed source untouched.
 func (p *renderOp) applyMove() {
 	if !p.Move {
 		return
 	}
 	tc := p.classifyTravel()
 
-	// tc.decls already holds the whole-decl drops (e.Origin == nil); emptied
-	// narrowed groups join them below. tc is locally owned, so reusing its
-	// decls set as the drop set is safe.
 	for gd := range tc.groups {
 		kept := gd.Specs[:0]
 		for _, s := range gd.Specs {
@@ -134,8 +125,6 @@ func (p *renderOp) applyMove() {
 		}
 		gd.Specs = kept
 		if len(gd.Specs) == 0 {
-			// Defensive: selection emits a whole-decl match when every
-			// spec matches, so a narrowed group always keeps >= 1 spec.
 			tc.decls[gd] = true
 		}
 	}
@@ -154,21 +143,18 @@ func (p *renderOp) applyMove() {
 	}
 }
 
-// travelClass is the one classification of p.extracted: which whole decls,
-// whole specs, and narrowed ValueSpec name-indices travel with the selection.
-// Both [renderOp.applyMove] and buildPlanDest derive their views from a single
-// classifyTravel pass, so the e.Origin/o.Names switch lives in exactly one
-// place. Indices — not names — are the canonical narrowed key, because
-// applyMove's trimValueSpec aligns ValueSpec.Values to Names by position.
+// travelClass is the one classification of p.extracted, shared by
+// [renderOp.applyMove] and buildPlanDest from a single classifyTravel pass.
+// Indices — not names — are the canonical narrowed key, because applyMove's
+// trimValueSpec aligns ValueSpec.Values to Names by position.
 type travelClass struct {
-	decls    map[ast.Decl]bool               // e.Origin == nil: whole decl travels
-	specs    map[ast.Spec]bool               // e.Origin.Names == nil: whole spec travels
-	names    map[*ast.ValueSpec]map[int]bool // narrowed: matched name indices travel
-	groups   map[*ast.GenDecl]bool           // GenDecls touched by a spec-level edit
-	comments map[*ast.CommentGroup]bool      // comment groups travelling with the selection
+	decls    map[ast.Decl]bool
+	specs    map[ast.Spec]bool
+	names    map[*ast.ValueSpec]map[int]bool
+	groups   map[*ast.GenDecl]bool
+	comments map[*ast.CommentGroup]bool
 }
 
-// classifyTravel runs the single classification pass over p.extracted.
 func (p renderOp) classifyTravel() travelClass {
 	tc := travelClass{
 		decls:    make(map[ast.Decl]bool, len(p.extracted)),
@@ -205,10 +191,9 @@ func (p renderOp) classifyTravel() travelClass {
 	return tc
 }
 
-// trimValueSpec removes the names at the given indices from vs, keeping
-// values aligned 1:1 with surviving names. Selection guarantees the unsafe
-// shared-value case (len(Values) != len(Names)) is rejected before a move
-// reaches this point.
+// trimValueSpec removes the names at the given indices from vs, keeping values
+// aligned 1:1 with surviving names. Selection rejects the unsafe shared-value
+// case (len(Values) != len(Names)) before a move reaches here.
 func trimValueSpec(vs *ast.ValueSpec, drop map[int]bool) {
 	keptNames := vs.Names[:0]
 	var keptValues []ast.Expr

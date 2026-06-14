@@ -9,17 +9,13 @@ import (
 	"testing"
 )
 
-// errWriter fails every Write, standing in for a broken stdout pipe so the
-// -json encode error paths are exercised instead of swallowed.
+// errWriter fails every Write, standing in for a broken stdout pipe.
 type errWriter struct{}
 
 var errWrite = errors.New("write failed")
 
 func (errWriter) Write([]byte) (int, error) { return 0, errWrite }
 
-// TestRunCLI_JSONEncodeFailureSurfaces pins that a broken stdout pipe is not
-// swallowed: the success and failure -json paths both report on stderr and
-// exit non-zero rather than passing as success.
 func TestRunCLI_JSONEncodeFailureSurfaces(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\nfunc FilterA() int { return 1 }\n\nfunc Other() int { return 2 }\n"
@@ -36,8 +32,7 @@ func TestRunCLI_JSONEncodeFailureSurfaces(t *testing.T) {
 			errWriter{},
 			&stderr,
 		)
-		// The move itself succeeds (files committed) but the stdout report fails,
-		// so the run must exit non-zero and say so on stderr.
+		// The move commits but the stdout report fails: must still exit non-zero.
 		if code != 1 {
 			t.Errorf("exit code = %d, want 1", code)
 		}
@@ -54,8 +49,8 @@ func TestRunCLI_JSONEncodeFailureSurfaces(t *testing.T) {
 			errWriter{},
 			&stderr,
 		)
-		// no_match is an operation failure (exit 1); the JSON object can't be
-		// written, so the original error AND the encode failure land on stderr.
+		// The JSON object can't be written, so the original error AND the
+		// encode failure both land on stderr.
 		if code != 1 {
 			t.Errorf("exit code = %d, want 1", code)
 		}

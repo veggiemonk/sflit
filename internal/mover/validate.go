@@ -8,32 +8,23 @@ import (
 	"strings"
 )
 
-// errNoMatch is the sentinel behind every "no declarations matched" failure.
-// The CLI's -json error path classifies it as kind "no_match" (jsonerr.go), so
-// an orchestrator fanning out splits can tell an empty selection (often
-// expected) apart from a real operation failure. Wrapped, not returned bare, so
-// the message still names the source file and selection.
+// errNoMatch is the sentinel behind every "no declarations matched" failure;
+// the -json error path classifies it as kind "no_match" (jsonerr.go).
 var errNoMatch = errors.New("no declarations matched")
 
-// keyMode spells a GenDecl's spec names into keys two ways from one walk: the
-// selector/report vocabulary (declKeys, specKeys) and the package-namespace
-// duplicate-detection keys (collisionKeys). Only these two flags vary.
 type keyMode struct {
-	prefix    bool // prepend "type "/"var "/"const " — the selector vocabulary
-	skipBlank bool // drop the blank identifier "_" (irrelevant to collisions)
+	prefix    bool
+	skipBlank bool
 }
 
 // selectorKeyMode is the published -plan/-analyze selector vocabulary and
-// golden contract: prefixed names, blank "_" kept (1:1 with declared names).
+// golden contract: prefixed names, blank "_" kept.
 var selectorKeyMode = keyMode{prefix: true, skipBlank: false}
 
-// collisionKeyMode is the Go package-namespace view for duplicate detection:
-// bare names, blank "_" dropped (it never collides).
+// collisionKeyMode is the package-namespace view for duplicate detection: bare
+// names, blank "_" dropped.
 var collisionKeyMode = keyMode{prefix: false, skipBlank: true}
 
-// declNameKeys is the single declaration-name walk behind declKeys,
-// collisionKeys, and specKeys. A method with an unresolvable generic receiver
-// yields no key (such methods are key-less by contract).
 func declNameKeys(d ast.Decl, mode keyMode) []string {
 	switch x := d.(type) {
 	case *ast.FuncDecl:
@@ -55,8 +46,6 @@ func declNameKeys(d ast.Decl, mode keyMode) []string {
 	return nil
 }
 
-// specNameKeys spells one GenDecl spec per mode: TypeSpec to a type name,
-// ValueSpec to one key per declared name (handles `var a, b = …`).
 func specNameKeys(tok token.Token, s ast.Spec, mode keyMode) []string {
 	switch ss := s.(type) {
 	case *ast.TypeSpec:
@@ -84,30 +73,19 @@ func specNameKeys(tok token.Token, s ast.Spec, mode keyMode) []string {
 	return nil
 }
 
-// declKeys returns stable name keys for the JSON Matched report.
-//
-//	plain func:   ["Foo"]
-//	method:       ["T.Foo"] (receiver base type)
-//	type decl:    ["type T"]  (one entry per TypeSpec in the group)
-//	var decl:     ["var X"]   (one entry per declared name, handles `var a, b = …`)
-//	const decl:   ["const X"]
+// declKeys returns the JSON Matched report key forms (published contract):
+// func "Foo", method "T.Foo", "type T", "var X", "const X" (one per declared
+// name).
 func declKeys(d ast.Decl) []string { return declNameKeys(d, selectorKeyMode) }
 
-// specKeys returns the declKeys-style name keys for one spec of a GenDecl
-// with the given keyword token.
 func specKeys(tok token.Token, s ast.Spec) []string {
 	return specNameKeys(tok, s, selectorKeyMode)
 }
 
-// collisionKeys returns names in the namespaces that matter for duplicate
-// declarations in a Go package. Top-level funcs, types, vars, and consts share
-// the package block, while methods are keyed by receiver type plus method name.
 func collisionKeys(d ast.Decl) []string { return declNameKeys(d, collisionKeyMode) }
 
-// packageLevelNames returns the package-block names a decl binds: its
-// collisionKeys minus methods, which bind a receiver-scoped name rather than a
-// package-level identifier. The method filter is structural (a FuncDecl
-// receiver), not a "."-in-key sniff on the serialized collision key.
+// packageLevelNames returns the package-block names a decl binds: collisionKeys
+// minus methods, which bind a receiver-scoped name.
 func packageLevelNames(d ast.Decl) []string {
 	if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv != nil && len(fn.Recv.List) > 0 {
 		return nil
@@ -147,10 +125,9 @@ func selectionSummary(cfg Config) string {
 }
 
 // validateEntries runs every pre-write invariant over a fully built plan: the
-// per-entry structural checks ([validateRenderOpStructural]), the cross-entry
-// key-disjointness check ([validatePlanKeysDisjoint]), then [validateStrandedRefs]
-// once over all entries. The single composition both runSplit (N) and the N=1
-// path ([validateRenderOp]) call, so ordering and attribution cannot drift.
+// per-entry structural checks, the cross-entry key-disjointness check, then
+// validateStrandedRefs once over all entries. The single composition both
+// runSplit (N) and the N=1 path call, so ordering and attribution cannot drift.
 func validateEntries(src *ast.File, srcPath string, move bool, entries []splitEntry, attrib entryErrFunc) error {
 	for i := range entries {
 		op := entries[i].op
@@ -164,10 +141,8 @@ func validateEntries(src *ast.File, srcPath string, move bool, entries []splitEn
 	return validateStrandedRefs(src, srcPath, move, entries, attrib)
 }
 
-// validateRenderOp validates one built op through the production composition
-// ([validateEntries] with a single entry). It exists only for the unit tests
-// that assert one op's invariants in isolation; being a thin N=1 adapter — not
-// a re-composition — is what keeps it from drifting from production.
+// validateRenderOp validates one built op through validateEntries (N=1). Used
+// by unit tests that assert one op's invariants in isolation.
 func validateRenderOp(op renderOp) error {
 	return validateEntries(
 		op.SrcFile, op.SrcPath, op.Move,
@@ -176,11 +151,9 @@ func validateRenderOp(op renderOp) error {
 	)
 }
 
-// validateRenderOpStructural runs every pre-write invariant except the
-// stranded-reference check: empty selection, package match, file identity,
-// same-directory copy, per-file role guards, directives, build constraints,
-// import-alias collisions, and package-namespace collisions. Split out so every
-// entry reuses these while [validateStrandedRefs] runs once over all entries.
+// validateRenderOpStructural runs every per-entry pre-write invariant except
+// the stranded-reference check, which validateStrandedRefs runs once over all
+// entries.
 func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error {
 	if len(op.SinkFile.Decls) == op.OrigSinkDeclCount {
 		selection := op.Selection
@@ -195,9 +168,6 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 			op.SinkPath, origSink.Name.Name, op.SrcPath, origSrc.Name.Name,
 		)
 	}
-	// Identity: a file cannot be its own sink. On move, the rendered source
-	// (no longer holding the selected decls) is renamed over the sink, so they
-	// vanish; on copy, the sink would duplicate them. Guarded first.
 	sameF, err := sameFile(op.SrcPath, op.SinkPath)
 	if err != nil {
 		return err
@@ -209,14 +179,10 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 			op.SinkPath,
 		)
 	}
-	// Computed once; also threaded into validateDirectives to avoid a re-stat.
 	same, err := sameDir(op.SrcPath, op.SinkPath)
 	if err != nil {
 		return err
 	}
-	// Same-directory copy: the source keeps every selected declaration, so a
-	// same-package sink would gain duplicates and stop compiling. Copying is
-	// only valid into a different directory.
 	if !op.Move && same {
 		return fmt.Errorf(
 			"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use -move to move them, or copy into a different directory",
@@ -224,13 +190,10 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 			op.SinkPath,
 		)
 	}
-	// Generated, cgo, and dot-import guards apply to both source and sink:
-	// appending to a generated or cgo file is unsafe, and a dot-import sink
-	// defeats the parse-level collision check below.
 	type fileRole struct {
 		file *ast.File
 		path string
-		role string // "source" or "sink"
+		role string
 	}
 	roles := []fileRole{{origSrc, op.SrcPath, "source"}}
 	if origSink != nil {
@@ -286,8 +249,6 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 	if err := validateImportAliases(op, origSink, origSrc); err != nil {
 		return err
 	}
-	// Collisions: appended-tail keys against pre-existing-head keys, to prevent
-	// writing invalid Go (e.g. a sink with `var Foo` receiving `func Foo`).
 	existing := make(map[string]bool)
 	for i := range op.OrigSinkDeclCount {
 		for _, k := range collisionKeys(op.SinkFile.Decls[i]) {
@@ -309,10 +270,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 }
 
 // validateDirectives rejects cross-directory operations on declarations
-// carrying //go:embed or //go:linkname: embed patterns are directory-relative,
-// so the operation would compile green yet silently embed different files;
-// linkname binds a symbol of the package the declaration lives in.
-// Same-directory moves are allowed. sameDirHint is the precomputed sameDir result.
+// carrying //go:embed or //go:linkname; same-directory moves are allowed.
 func validateDirectives(op renderOp, sameDirHint bool) error {
 	embed, linkname := travellingDirectives(op.extracted)
 	if !embed && !linkname {
@@ -335,20 +293,10 @@ func validateDirectives(op renderOp, sameDirHint bool) error {
 	)
 }
 
-// validateImportAliases rejects a split whose sink already binds an alias the
-// source binds to a different path (carryNamedImports would declare one alias
-// twice). It also checks two shadowing directions, each over the full local
-// binding of every import (alias, else the path-guessed name) so unaliased
-// imports are covered too:
-//   - Direction A (source import vs sink decl): a source import's local name
-//     equal to a package-level name declared in the sink shadows it for the
-//     moved code.
-//   - Direction B (moved decl vs sink import): a moved declaration's name equal
-//     to a sink import's local name shadows the import, and goimports prunes it.
-//
-// Because unaliased names are guessed from the path, the check can over-reject
-// when a package's name differs from its import-path base; that conservative
-// false rejection is accepted (escape hatch: add an explicit alias).
+// validateImportAliases rejects a split whose sink and source bind the same
+// local import name to different paths, or where a moved decl and an import
+// shadow each other in either direction. Unaliased names are guessed from the
+// path, so the check can over-reject; the escape hatch is an explicit alias.
 func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	if origSink == nil {
 		return nil
@@ -359,8 +307,6 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 		sinkByName[b.name] = b
 	}
 
-	// Sink package-level declared names for Direction A (methods excluded; they
-	// bind no package-level name).
 	sinkDeclNames := make(map[string]bool)
 	for _, d := range origSink.Decls {
 		for _, k := range packageLevelNames(d) {
@@ -369,9 +315,6 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	}
 
 	for _, sb := range importBindings(origSrc) {
-		// Same local name bound to different paths on each side: the written
-		// sink would redeclare the alias or resolve a qualified use to the
-		// wrong package.
 		if other, ok := sinkByName[sb.name]; ok && other.path != sb.path {
 			return fmt.Errorf(
 				"cannot write to %s: source %s %s but the sink %s; both bind %s, so the moved code would not compile or would resolve to the wrong package — add an explicit alias to one of the imports",
@@ -382,7 +325,6 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 				sb.name,
 			)
 		}
-		// Direction A.
 		if sinkDeclNames[sb.name] {
 			return fmt.Errorf(
 				"cannot write to %s: source %s %s but the sink declares %s at package level; the moved code's %s would resolve to that declaration — add an explicit alias to the import or rename the sink declaration",
@@ -395,7 +337,6 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 		}
 	}
 
-	// Direction B, over the tail appended to the sink (beyond OrigSinkDeclCount).
 	for i := op.OrigSinkDeclCount; i < len(op.SinkFile.Decls); i++ {
 		for _, k := range packageLevelNames(op.SinkFile.Decls[i]) {
 			if b, ok := sinkByName[k]; ok {
@@ -413,14 +354,10 @@ func validateImportAliases(op renderOp, origSink, origSrc *ast.File) error {
 	return nil
 }
 
-// validateBuildConstraints guards two independent constraint sources between
-// source and sink:
-//
-//   - Filename-implied constraints (_GOOS/_GOARCH/_test suffixes): the sink
-//     cannot be renamed to carry a suffix, so these must already match on both
-//     filenames — new and existing sinks alike.
-//   - Explicit //go:build lines: a new sink inherits the source's lines
-//     (renderSink carries them in); an existing sink must already match.
+// validateBuildConstraints guards two constraint sources: filename-implied
+// constraints (_GOOS/_GOARCH/_test suffixes) must match on both filenames, and
+// explicit //go:build lines must match on an existing sink (a new sink inherits
+// the source's).
 func validateBuildConstraints(op renderOp) error {
 	srcImplied := filenameImpliedConstraints(op.SrcPath)
 	sinkImplied := filenameImpliedConstraints(op.SinkPath)
@@ -437,7 +374,6 @@ func validateBuildConstraints(op renderOp) error {
 
 	srcConstraints := buildConstraintLinesFromAST(op.SrcFile)
 	if op.SinkIsNew {
-		// A new sink inherits the source's //go:build lines, so nothing to reject.
 		return nil
 	}
 

@@ -14,21 +14,20 @@ import (
 	"golang.org/x/tools/imports"
 )
 
-// renderedFile pairs a file's pre-image snapshot with the bytes freshly
-// rendered from it, so the snapshot a commit verifies and the bytes it writes
-// cannot drift apart between render and commit (they are passed as one value,
-// not two positional arguments). The bytes-empty value (only snap set) is the
-// copy-mode source: verified lock-free, never written (ADR-0001 Amendment 2).
+// renderedFile pairs a file's pre-image snapshot with the bytes rendered from
+// it, so the verified snapshot and the written bytes cannot drift between
+// render and commit. The bytes-empty value (only snap set) is the copy-mode
+// source: verified lock-free, never written (ADR-0001 Amendment 2).
 type renderedFile struct {
 	bytes []byte
 	snap  fileSnapshot
 }
 
-// renderSource prints the (post-applyMove) source AST through goimports. The
-// sink is rendered separately by renderSink, each with its own FileSet, so
-// go/printer's per-file line-gap heuristics don't bleed across the boundary —
-// that bleed is what made comments from a moved decl land before existing sink
-// decls in the shared-fset prototype.
+// renderSource prints the post-applyMove source AST through goimports. The
+// sink is rendered separately, each with its own FileSet, so go/printer's
+// per-file line-gap heuristics don't bleed across the boundary — that bleed
+// landed moved-decl comments before existing sink decls in the shared-fset
+// prototype.
 func renderSource(op renderOp) ([]byte, error) {
 	srcBytes, err := printAndFormat(op.Fset, op.SrcFile, op.SrcPath)
 	if err != nil {
@@ -39,11 +38,8 @@ func renderSource(op renderOp) ([]byte, error) {
 
 // renderSink prints one sink: the moved-decls segment concatenated after any
 // pre-existing sink content, with the source's named imports carried in and
-// goimports run. It reads only op's MovedFile/OrigSink/extracted and never the
-// post-move source AST, so a batch caller may render every sink before or after
-// renderSource without ordering hazard (the source mutation touches neither
-// MovedFile nor OrigSink). When op.SinkIsNew and op.Header is non-empty, a
-// one-line file comment (`// <header>`) is prepended before the package clause.
+// goimports run. It never reads the post-move source AST, so a batch caller may
+// render every sink before or after renderSource without ordering hazard.
 func renderSink(op renderOp) ([]byte, error) {
 	movedBytes, err := printNode(op.Fset, op.MovedFile)
 	if err != nil {
@@ -56,10 +52,8 @@ func renderSink(op renderOp) ([]byte, error) {
 		if op.Header != "" {
 			combined = injectFileHeader(op.Header, combined)
 		}
-		// A new sink inherits the source's explicit //go:build lines (validation
-		// allows the move precisely because rendering carries them in). They go
-		// at the very top — above any file header — so gofmt reads them as
-		// file-level build constraints rather than a package doc comment.
+		// Build constraints go above any file header, else gofmt reads them as
+		// a package doc comment rather than file-level build constraints.
 		if constraints := buildConstraintLinesFromAST(op.SrcFile); len(constraints) > 0 {
 			combined = prependBuildConstraints(constraints, combined)
 		}
@@ -90,9 +84,6 @@ func renderSink(op renderOp) ([]byte, error) {
 	return sinkBytes, nil
 }
 
-// injectFileHeader prepends `// <header>\n\n` before the `package` clause. If
-// no package clause is found the bytes are returned unchanged (defensive;
-// printNode always emits one for a valid *ast.File).
 func injectFileHeader(header string, b []byte) []byte {
 	found := bytes.Contains(b, []byte("package "))
 	if !found {
@@ -105,10 +96,9 @@ func injectFileHeader(header string, b []byte) []byte {
 	return out
 }
 
-// prependBuildConstraints inserts the given //go:build / "// +build" lines at
-// the top of the rendered bytes, followed by a blank line. goimports (gofmt)
-// then recognizes them as file-level build constraints and synchronizes the
-// two forms. Used only for new sinks, which inherit the source's constraints.
+// prependBuildConstraints inserts the build lines at the top followed by a
+// blank line, so goimports recognizes them as file-level build constraints
+// and synchronizes the two forms.
 func prependBuildConstraints(lines []string, b []byte) []byte {
 	prefix := []byte(strings.Join(lines, "\n") + "\n\n")
 	out := make([]byte, 0, len(prefix)+len(b))
@@ -118,24 +108,18 @@ func prependBuildConstraints(lines []string, b []byte) []byte {
 }
 
 // carryNamedImports re-adds the source's named imports — plus any
-// directive-required blank imports — to the combined sink bytes before
-// goimports runs. goimports resolves unaliased imports from the identifier
-// (and learns aliases from sibling files in the sink's directory), but a
-// named import landing in a directory with no siblings is unrecoverable
-// from the identifier alone — `f.Println` says nothing about "fmt". Unused
-// ones are pruned by the imports.Process call that follows. Blank imports
-// are excluded: goimports never prunes them, so carrying them would
-// duplicate side-effect imports into every sink. The blanks parameter is
-// the one exception — import paths a travelling //go: directive requires
-// in the carrying file (requiredBlankImports), added as `_ "path"`. Dot
-// imports and alias collisions with the sink's own imports (source and
-// sink side) are rejected upstream by validation.
+// directive-required blank imports — before goimports runs. goimports resolves
+// unaliased imports from the identifier, but a named import landing in a
+// directory with no siblings is unrecoverable from the identifier alone —
+// `f.Println` says nothing about "fmt". Unused ones are pruned by the
+// imports.Process that follows. Blanks are excluded because goimports never
+// prunes them; the blanks parameter is the exception — paths a travelling
+// //go: directive requires, added as `_ "path"`.
 func carryNamedImports(filename string, combined []byte, src *ast.File, blanks []string) ([]byte, error) {
 	type aliased struct{ name, path string }
 	var named []aliased
 	for _, b := range importBindings(src) {
-		// Only explicitly-aliased imports are carried: goimports re-derives
-		// unaliased ones from the moved identifiers.
+		// goimports re-derives unaliased imports from the moved identifiers.
 		if b.explicit {
 			named = append(named, aliased{b.name, b.path})
 		}
@@ -161,12 +145,9 @@ func carryNamedImports(filename string, combined []byte, src *ast.File, blanks [
 	return out, nil
 }
 
-// requiredBlankImports returns the import paths the sink must blank-import
-// for the directives travelling with the extracted declarations: //go:embed
-// requires `_ "embed"` and //go:linkname requires `_ "unsafe"` in the file
-// carrying the directive. goimports cannot infer either from a directive
-// comment. Validation already restricted directive-carrying operations to
-// the source's own directory, where the carried import preserves semantics.
+// requiredBlankImports returns the blank-import paths the travelling directives
+// require: //go:embed needs `_ "embed"`, //go:linkname needs `_ "unsafe"`.
+// goimports cannot infer either from a directive comment.
 func requiredBlankImports(extracted []extraction) []string {
 	embed, linkname := travellingDirectives(extracted)
 	var paths []string
@@ -197,16 +178,12 @@ func printNode(fset *token.FileSet, file *ast.File) ([]byte, error) {
 }
 
 // stripPackageClause removes the leading `package X` line from a printed Go
-// file (the moved-decls segment is rendered as a standalone *ast.File to
-// preserve its comments; concatenated after an existing sink, the duplicate
-// package clause must go).
+// file before the moved-decls segment is concatenated after an existing sink.
 //
-// printNode always emits a `package X\n` clause for a valid *ast.File, so a
-// missing clause or a clause with no terminating newline is an impossible
-// state. It is reported as an error rather than returning the input
-// unchanged or nil: the former would duplicate a package clause into the
-// sink, the latter would silently drop every moved declaration yet report
-// success (a content-loss bug, not a no-op).
+// printNode always emits a `package X\n` clause, so a missing clause is an
+// impossible state. It is an error rather than a no-op: returning the input
+// unchanged would duplicate the clause, returning nil would silently drop
+// every moved declaration yet report success (content loss, not a no-op).
 func stripPackageClause(b []byte) ([]byte, error) {
 	i := bytes.Index(b, []byte("package "))
 	if i < 0 {

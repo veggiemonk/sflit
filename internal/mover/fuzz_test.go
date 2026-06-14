@@ -11,13 +11,10 @@ import (
 	"testing"
 )
 
-// fuzzTypeCheck is the compile oracle for FuzzSplit. It mirrors TypeCheckFiles
-// but uses importer.Default() (gc export data) instead of the "source"
-// importer: the latter recompiles each imported package from source (~250ms
-// for a file importing "fmt"), which starves the parallel fuzz workers. Export
-// data is ~500x faster and equally faithful for type checking; an import with
-// no available export data simply fails here and the input is skipped, the
-// same outcome the source importer would produce for an unresolvable package.
+// fuzzTypeCheck is the compile oracle for FuzzSplit. It uses importer.Default()
+// (gc export data) rather than the "source" importer, which recompiles each
+// import from source (~250ms for "fmt") and starves the parallel fuzz workers;
+// export data is ~500x faster and equally faithful for type checking.
 func fuzzTypeCheck(paths ...string) error {
 	fset := token.NewFileSet()
 	files := make([]*ast.File, 0, len(paths))
@@ -34,31 +31,23 @@ func fuzzTypeCheck(paths ...string) error {
 }
 
 // FuzzSplit drives the move/copy pipeline over generated source files and
-// asserts the two correctness oracles on every successful split:
+// asserts two correctness oracles on every successful split:
 //
-//   - fuzzTypeCheck: the surviving files still form a valid package (imports
-//     resolved, no duplicate or stranded identifiers).
+//   - fuzzTypeCheck: the surviving files still form a valid package.
 //   - SemEqual: the multiset of gofmt-normalized top-level decls is conserved
-//     across the split, so no declaration was lost, duplicated, or corrupted
-//     (move only; copy deliberately duplicates) — see semeq.go.
+//     across a move (copy deliberately duplicates) — see semeq.go.
 //
-// The invariant is conditional: many generated programs do not compile before
-// the split, or hit a documented validation refusal (stranded refs, same-dir
-// copy, init/iota/multi-name-spec narrowing, build-constraint mismatch,
-// cgo/dot-import/generated files). Those are uninteresting — the fuzzer
-// pre-filters with fuzzTypeCheck on the input and treats any Run error as
-// "return", not "fail". A failure means Run reported success yet an oracle
-// rejected the result.
+// The invariant is conditional: many inputs do not compile pre-split or hit a
+// documented validation refusal, so the fuzzer pre-filters with fuzzTypeCheck
+// and treats any Run error as "return", not "fail". A failure means Run
+// reported success yet an oracle rejected the result.
 //
-// Filenames are held fixed (a.go / b.go), so the filename-suffix build
-// constraints (_GOOS/_GOARCH/_test) are exercised by the edge_cases table
-// tests, not here; the //go:build-line path is covered via the seed corpus.
+// Filenames are fixed (a.go / b.go), so filename-suffix build constraints are
+// covered by the edge_cases table tests, not here.
 func FuzzSplit(f *testing.F) {
 	addSplitSeeds(f)
 
 	f.Fuzz(func(t *testing.T, src, regex string, move bool) {
-		// Cheap guards: an empty selector is a usage error, and very large
-		// inputs only slow the fuzzer without adding coverage.
 		if regex == "" || len(src) > 8<<10 {
 			return
 		}
@@ -69,15 +58,13 @@ func FuzzSplit(f *testing.F) {
 			t.Fatal(err)
 		}
 
-		// Pre-filter: only programs that compile before the split can have a
-		// meaningful "still compiles after" invariant.
+		// Only programs that compile before the split can have a meaningful
+		// "still compiles after" invariant.
 		if err := fuzzTypeCheck(srcPath); err != nil {
 			return
 		}
 
-		// Move writes both files in one package dir; copy never rewrites the
-		// source and is rejected same-dir, so its sink lives in a sibling
-		// package directory.
+		// Copy is rejected same-dir, so its sink lives in a sibling package dir.
 		var sinkPath string
 		if move {
 			sinkPath = filepath.Join(dir, "b.go")
@@ -95,7 +82,6 @@ func FuzzSplit(f *testing.F) {
 		}
 
 		if move {
-			// Source and sink together must conserve the program and compile.
 			if err := SemEqual(
 				[]string{src},
 				[]string{readBack(t, srcPath), readBack(t, sinkPath)},
@@ -108,9 +94,8 @@ func FuzzSplit(f *testing.F) {
 			return
 		}
 
-		// Copy: the source file is never written, so it must be byte-identical
-		// to the input, and the new-package sink must compile on its own (a
-		// stranded reference would have been refused by Run).
+		// Copy never writes the source, so it must be byte-identical to the
+		// input, and the new-package sink must compile on its own.
 		if got := readBack(t, srcPath); got != src {
 			t.Fatalf(
 				"copy rewrote the source\nregex=%q\n-- before --\n%s\n-- after --\n%s",
@@ -125,11 +110,8 @@ func FuzzSplit(f *testing.F) {
 	})
 }
 
-// addSplitSeeds registers the corpus. Each seed is (source, name regex, move),
-// covering the historically bug-prone shapes called out in the FuzzSplit TODO
-// entry plus the everyday move/copy paths. Seeds need not produce a successful
-// split — several deliberately drive a documented refusal to exercise that
-// validation path.
+// addSplitSeeds registers the corpus of (source, name regex, move) seeds.
+// Several deliberately drive a documented refusal to exercise that path.
 func addSplitSeeds(f *testing.F) {
 	f.Helper()
 	seeds := []struct {
@@ -137,7 +119,6 @@ func addSplitSeeds(f *testing.F) {
 		regex string
 		move  bool
 	}{
-		// Plain func move — the bread-and-butter path.
 		{
 			src: `package p
 
@@ -151,7 +132,6 @@ func Other() int { return 1 }
 			regex: "^FilterA$",
 			move:  true,
 		},
-		// Copy a self-contained func into a new package directory.
 		{
 			src: `package p
 
@@ -162,7 +142,6 @@ func Other() int { return Pure(3) }
 			regex: "^Pure$",
 			move:  false,
 		},
-		// Method + its receiver type travelling together.
 		{
 			src: `package p
 
@@ -175,7 +154,6 @@ func Other() int { return Keeper{n: 1}.Count() }
 			regex: "^(Keeper|Count)$",
 			move:  true,
 		},
-		// Grouped var, partial narrowing: one spec leaves, sibling stays.
 		{
 			src: `package p
 
@@ -190,7 +168,6 @@ func Other() int { return limit + len(name) }
 			regex: "^limit$",
 			move:  true,
 		},
-		// Multi-name ValueSpec moved whole (both names match).
 		{
 			src: `package p
 
@@ -239,7 +216,6 @@ func Other() int { return Linuxy() }
 			regex: "^Linuxy$",
 			move:  true,
 		},
-		// Aliased import the renderer must carry into the sink.
 		{
 			src: `package p
 
@@ -252,7 +228,6 @@ func Other() { f.Println("o") }
 			regex: "^FilterA$",
 			move:  true,
 		},
-		// Const block move.
 		{
 			src: `package p
 

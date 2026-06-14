@@ -16,9 +16,8 @@ func FilterA() int { return 1 }
 func Other() int { return 2 }
 `
 
-// TestRunRetriesOnConflict simulates a sibling writer landing between op
-// and commit: attempt 1 must detect the conflict and write nothing, attempt
-// 2 re-runs against the fresh content and succeeds.
+// A sibling writer lands between op and commit: attempt 1 detects the
+// conflict and writes nothing, attempt 2 re-runs against fresh content.
 func TestRunRetriesOnConflict(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -52,7 +51,6 @@ func TestRunRetriesOnConflict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The retry parsed the mutated source: Extra must survive the move.
 	for _, want := range []string{"func Other", "func Extra"} {
 		if !strings.Contains(string(got), want) {
 			t.Errorf("source lost %q after retry:\n%s", want, got)
@@ -73,8 +71,6 @@ func TestRunRetriesOnConflict(t *testing.T) {
 	}
 }
 
-// TestRunConflictExhaustsRetries mutates the source on every attempt; Run
-// must give up after Retries re-runs and surface the conflict.
 func TestRunConflictExhaustsRetries(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
@@ -100,7 +96,7 @@ func TestRunConflictExhaustsRetries(t *testing.T) {
 	if !errors.Is(err, errConflict) {
 		t.Fatalf("want errConflict, got %v", err)
 	}
-	if attempts != 3 { // first attempt + 2 retries
+	if attempts != 3 {
 		t.Fatalf("attempts: got %d want 3", attempts)
 	}
 	if _, statErr := os.Stat(cfg.Sink); !os.IsNotExist(statErr) {

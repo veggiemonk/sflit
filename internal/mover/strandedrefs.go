@@ -1,20 +1,14 @@
-// strandedrefs.go — owns the cross-directory stranded-reference guard: a moved
-// declaration must not reference a top-level name that lands in a different
-// destination package, and (on move) vice versa, since each destination
-// directory is a different package instance.
+// strandedrefs.go — owns the cross-directory stranded-reference guard.
 //
-// One model serves both single-shot (N=1) and batch (N): every top-level
-// declaration is assigned a destination directory — the source dir, or the
-// sink dir of the entry that moves it — and a reference X→Y is stranded iff X
-// and Y land in different dirs. For N=1 this collapses to "moved decl vs decl
-// staying in the source"; for N it also tolerates two sinks sharing one new
-// package (a sibling sink is not "staying behind"). Resolution is parser-level
-// and file-local (ast.Object): locals that shadow a top-level name resolve to
-// the local and are not flagged, and references from or to sibling files of
-// the source package are invisible (non-goal: whole-package analysis needs
-// go/types and the full directory). The composite-literal field-name helpers
-// (fieldNameKeys, markFieldNameKeys, underlyingLocalType) keep struct field
-// keys from masquerading as references (go.dev/issue/45160).
+// Destination-package model (one model for both single-shot N=1 and batch N):
+// every top-level declaration is assigned a destination directory — the source
+// dir, or the sink dir of the entry that moves it — and a reference X→Y is
+// stranded iff X and Y land in different dirs. Two sinks sharing one new package
+// are not stranded. Resolution is parser-level and file-local (ast.Object):
+// locals that shadow a top-level name resolve to the local, and sibling files
+// of the source package are invisible (non-goal: whole-package analysis needs
+// go/types). The composite-literal field-name helpers keep struct field keys
+// from masquerading as references (go.dev/issue/45160).
 
 package mover
 
@@ -25,26 +19,19 @@ import (
 	"strings"
 )
 
-// dirIdentity returns a stable key for the directory of path: pathFoldKey
-// canonicalizes the longest existing ancestor (symlink-resolved) and folds the
-// not-yet-created remainder (case and Unicode normalization). Two paths share a
-// destination package iff their identities are equal. Folding the remainder is
-// what makes two aliased spellings of one new package directory (e.g. new/ vs
-// New/) group as ONE destination, so a cross-reference between two such sinks
-// is not falsely flagged stranded.
+// dirIdentity returns a stable key for the directory of path; two paths share a
+// destination package iff their identities are equal. pathFoldKey folds the
+// not-yet-created remainder so two aliased spellings of one new package dir
+// (new/ vs New/) group as ONE destination and a cross-ref between them is not
+// falsely flagged stranded.
 func dirIdentity(path string) string {
 	return pathFoldKey(filepath.Dir(filepath.Clean(path)))
 }
 
 // validateStrandedRefs rejects splits that would tear package-internal
-// references across destination packages. It assigns every top-level
-// declaration a destination directory (the source dir, or the sink dir of the
-// entry that moves it), then checks both directions. Single-shot is the N=1
-// case. e.Decl is the synthetic narrowed node for a partial spec, so narrowing
-// is handled by construction.
-//
-// attrib attributes a forward (per-entry) error to its index and sink. The
-// reverse error is source-level and never attributed.
+// references across destination packages, checking both directions (see the
+// file header for the model). attrib attributes a forward (per-entry) error to
+// its index and sink; the reverse error is source-level and never attributed.
 func validateStrandedRefs(src *ast.File, srcPath string, move bool, entries []splitEntry, attrib entryErrFunc) error {
 	pd := buildPlanDest(src, srcPath, entries)
 
@@ -67,7 +54,7 @@ func validateStrandedRefs(src *ast.File, srcPath string, move bool, entries []sp
 	}
 
 	// Reverse (move only): a declaration staying in the source must not
-	// reference a name that moves to a different package.
+	// reference a name that moves away.
 	if !move {
 		return nil
 	}
@@ -134,10 +121,10 @@ func strandedReverseErr(srcPath string, keys, away []string) error {
 // to the directory identity it ends up in after the split applies. Everything
 // defaults to the source directory; an entry overrides its selection.
 type planDest struct {
-	declDest  map[any]string                       // FuncDecl or spec node -> dir identity
-	nameDest  map[*ast.ValueSpec]map[string]string // narrowed name -> dir identity
+	declDest  map[any]string
+	nameDest  map[*ast.ValueSpec]map[string]string
 	srcDir    string
-	entryDirs []string // dirIdentity(entries[i].op.SinkPath), index-aligned with entries
+	entryDirs []string // index-aligned with entries
 }
 
 func buildPlanDest(src *ast.File, srcPath string, entries []splitEntry) planDest {
@@ -180,10 +167,10 @@ func buildPlanDest(src *ast.File, srcPath string, entries []splitEntry) planDest
 	return pd
 }
 
-// crossDirRefs returns, deduplicated and in first-appearance order, the
-// top-level names referenced by node whose destination directory differs from
-// homeDir. Struct-literal field-name keys are skipped (they resolve to file
-// scope, go.dev/issue/45160).
+// crossDirRefs returns, deduplicated in first-appearance order, the top-level
+// names referenced by node whose destination differs from homeDir.
+// Struct-literal field-name keys are skipped (they resolve to file scope,
+// go.dev/issue/45160).
 func (pd planDest) crossDirRefs(node ast.Node, homeDir string) []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -207,9 +194,8 @@ func (pd planDest) crossDirRefs(node ast.Node, homeDir string) []string {
 }
 
 // destOf resolves the destination directory of the top-level declaration id
-// refers to. A narrowed value-spec name resolves to its per-name destination;
-// otherwise the declaring node's destination. isTop is false when id does not
-// resolve to a top-level declaration of the source file.
+// refers to. isTop is false when id does not resolve to a top-level
+// declaration of the source file.
 func (pd planDest) destOf(id *ast.Ident) (dir string, isTop bool) {
 	decl := id.Obj.Decl
 	if vs, ok := decl.(*ast.ValueSpec); ok {
@@ -232,15 +218,13 @@ func joinKeys(keys []string) string {
 // fieldNameKeys returns the bare-ident composite-literal keys under n that are
 // struct field names, not expressions: the parser resolves T{helper: 1} keys
 // against file scope (go.dev/issue/45160), so without skipping them the
-// reference walk sees phantom references to same-file top-level names. Map and
-// array literal keys ARE expressions and are not collected. Literal kind is
-// judged syntactically; a type this file cannot resolve is treated as a struct
-// (a phantom rejection is the worse failure here).
+// reference walk sees phantom references. Map/array literal keys ARE
+// expressions and are not collected. A type this file cannot resolve is treated
+// as a struct (a phantom rejection is the worse failure).
 func fieldNameKeys(n ast.Node) map[*ast.Ident]bool {
 	skip := make(map[*ast.Ident]bool)
 	ast.Inspect(n, func(node ast.Node) bool {
-		// Nil-typed nested literals are reached through their typed
-		// ancestor, which knows their element type.
+		// Nil-typed nested literals are reached through their typed ancestor.
 		if lit, ok := node.(*ast.CompositeLit); ok && lit.Type != nil {
 			markFieldNameKeys(lit, lit.Type, skip)
 		}
@@ -250,8 +234,8 @@ func fieldNameKeys(n ast.Node) map[*ast.Ident]bool {
 }
 
 // markFieldNameKeys records lit's field-name keys into skip, recursing into
-// nil-typed (elided) nested literals with the key/element type inherited
-// from typ.
+// nil-typed (elided) nested literals with the key/element type inherited from
+// typ.
 func markFieldNameKeys(lit *ast.CompositeLit, typ ast.Expr, skip map[*ast.Ident]bool) {
 	var keyType, elemType ast.Expr
 	structLike := false
@@ -285,11 +269,10 @@ func markFieldNameKeys(lit *ast.CompositeLit, typ ast.Expr, skip map[*ast.Ident]
 }
 
 // underlyingLocalType chases parentheses, generic instantiations, pointers,
-// and type declarations resolvable in this file (including aliases) to the
-// syntactic underlying type; anything it cannot resolve file-locally is
-// returned as-is. Pointers occur only as inherited element types of elided
-// literals ([]*M{{…}}); a spelled literal type is never a pointer. Bounded
-// because parser objects can be cyclic on invalid input.
+// and file-local type declarations (including aliases) to the syntactic
+// underlying type; anything not resolvable file-locally is returned as-is.
+// Pointers occur only as inherited element types of elided literals ([]*M{{…}}).
+// Bounded because parser objects can be cyclic on invalid input.
 func underlyingLocalType(typ ast.Expr) ast.Expr {
 	for range 64 {
 		switch t := typ.(type) {

@@ -1,8 +1,4 @@
-// paths.go — owns the filesystem path-identity guards used before any write:
-// whether two spellings name one file (sameFile), share one directory
-// (sameDir), or fold to one not-yet-existing target (pathFoldKey). The fold
-// agrees with the lock layer's foldKey (write.go) so identity guards and lock
-// ordering decide path aliasing the same way.
+// paths.go — owns the filesystem path-identity guards used before any write; the fold agrees with the lock layer's foldKey (write.go).
 
 package mover
 

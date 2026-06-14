@@ -44,8 +44,6 @@ func TestBuildRenderOp_MoveNewSink(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, ex, true)
-	// buildRenderOp is read-only on the source; the splice happens in
-	// applyMove, after validation.
 	if got := declNames(op.SrcFile); len(got) != 2 {
 		t.Fatalf("buildRenderOp mutated src before applyMove: %v", got)
 	}
@@ -73,10 +71,6 @@ func TestBuildRenderOp_AppendToExistingSink(t *testing.T) {
 	}
 }
 
-// The subtle core of the split pipeline: on a partial group match the sink
-// always receives the split-out synthetic specs (copy AND move), but the
-// source AST handed to rendering loses its specs only on move, and only
-// once applyMove commits the op after validation.
 func TestApplyMove_PartialTypeGroup(t *testing.T) {
 	const input = `package p
 
@@ -93,7 +87,7 @@ type (
 		}
 		ex := extractMatches(fset, src, ms)
 		op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, ex, false)
-		op.applyMove() // no-op on copy
+		op.applyMove() // no-op on copy.
 		gd := op.SrcFile.Decls[0].(*ast.GenDecl)
 		if len(gd.Specs) != 2 {
 			t.Fatalf("copy spliced source group: %d specs remain, want 2", len(gd.Specs))
@@ -137,17 +131,15 @@ func TestApplyMove_TrimsPartialMultiNameValueSpec(t *testing.T) {
 	if len(vs.Names) != 1 || vs.Names[0].Name != "b" || len(vs.Values) != 1 {
 		t.Fatalf("source spec after move: names=%v values=%d, want [b]/1", vs.Names, len(vs.Values))
 	}
-	// The synthetic for the sink still carries `a` with its value.
 	syn := op.MovedFile.Decls[0].(*ast.GenDecl).Specs[0].(*ast.ValueSpec)
 	if len(syn.Names) != 1 || syn.Names[0].Name != "a" || len(syn.Values) != 1 {
 		t.Fatalf("sink spec = names %v values %d, want [a]/1", syn.Names, len(syn.Values))
 	}
 }
 
-// TestBuildRenderOp_OrdersMovedDeclsBySourcePosition pins the ordering invariant
-// behind doc-comment attachment: go/printer interleaves comments with nodes
-// strictly by position, so a synthetic (group-narrowed) match originating
-// later in the source than a non-synthetic match must not be emitted first.
+// go/printer interleaves comments with nodes strictly by position, so a
+// synthetic (group-narrowed) match originating later in the source than a
+// non-synthetic match must not be emitted first, or it flushes the wrong doc.
 func TestBuildRenderOp_OrdersMovedDeclsBySourcePosition(t *testing.T) {
 	fset, src := mustParse(t, `package p
 

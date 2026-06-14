@@ -16,15 +16,10 @@ import (
 	"testing"
 )
 
-// TestReleaseUnlinksBeforeFunlock pins the order of the two release steps:
-// the sidecar must be unlinked while the flock is still held. Swapping them
-// reopens the two-winners race — a waiter granted the lock between funlock
-// and unlink passes the lockfileCurrent recheck (the path still names its
-// inode) while a third acquirer locks the freshly created sidecar. The
-// testHookBetweenUnlinkAndFunlock seam runs between the two steps; from
-// there, the sidecar must already be gone and a non-blocking flock on a
-// second fd of the same inode must fail. Both assertions invert if the
-// order is swapped.
+// The sidecar must be unlinked while the flock is still held; swapping the
+// two steps reopens the two-winners race. The hook runs between them: from
+// there the sidecar must be gone and a non-blocking flock on a second fd of
+// the same inode must fail. Both assertions invert if the order is swapped.
 func TestReleaseUnlinksBeforeFunlock(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "a.go")
 	path := lockPath(target)
@@ -34,8 +29,7 @@ func TestReleaseUnlinksBeforeFunlock(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 
-	// Second fd on the same inode as the holder's, to probe lock state from
-	// inside the hook. Opened before release so the unlink cannot race it.
+	// Opened before release so the unlink cannot race the probe fd.
 	probe, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		t.Fatalf("open probe fd: %v", err)
@@ -71,9 +65,6 @@ func TestReleaseUnlinksBeforeFunlock(t *testing.T) {
 	}
 }
 
-// TestLockfileCurrent covers the acquire-side recheck branches
-// deterministically: same inode (current), path unlinked (stale), and path
-// unlinked then re-created (stale — a new acquirer's sidecar, not ours).
 func TestLockfileCurrent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".a.go.sflit.lock")
@@ -130,9 +121,8 @@ func TestLockfileCurrent(t *testing.T) {
 	})
 }
 
-// TestSidecarMode pins that a fresh sidecar has group and other read bits set
-// (mode & 0o044 != 0, umask-safe). A crash-left sidecar owned by user A must
-// remain openable and lockable by user B; 0600 would block the open with EACCES.
+// A crash-left sidecar owned by user A must remain openable and lockable by
+// user B, so it needs group/other read bits; 0600 would block open with EACCES.
 func TestSidecarMode(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "a.go")
 	release, err := acquireFileLock(target)

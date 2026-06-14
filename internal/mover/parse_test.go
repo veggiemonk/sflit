@@ -57,8 +57,6 @@ func TestParseSnapshotHash(t *testing.T) {
 	if !snap.exists {
 		t.Fatal("snapshot of existing file must have exists=true")
 	}
-	// The snapshot path is canonicalized through symlinks (canonicalPath), so on
-	// macOS the /var → /private/var TempDir symlink resolves; compare to that.
 	wantPath, err := canonicalPath(p)
 	if err != nil {
 		t.Fatal(err)
@@ -83,8 +81,6 @@ func TestParseSnapshotMissingSink(t *testing.T) {
 	if snap.exists {
 		t.Fatal("snapshot of missing file must have exists=false")
 	}
-	// Even a missing sink's snapshot path is canonicalized (existing parent
-	// resolved through symlinks, absent base appended); compare to canonicalPath.
 	wantPath, err := canonicalPath(p)
 	if err != nil {
 		t.Fatal(err)
@@ -95,8 +91,8 @@ func TestParseSnapshotMissingSink(t *testing.T) {
 }
 
 func TestParse_ObjectResolutionEnabled(t *testing.T) {
-	// validateStrandedRefs depends on id.Obj != nil for package-level references.
-	// This test guards against parser.SkipObjectResolution being added to parseGoFile.
+	// validateStrandedRefs depends on id.Obj != nil; guards against
+	// parser.SkipObjectResolution being added to parseGoFile.
 	src := "package p\n\nfunc helper() {}\n\nfunc Foo() { helper() }\n"
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.go")
@@ -107,7 +103,7 @@ func TestParse_ObjectResolutionEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fn := file.Decls[1].(*ast.FuncDecl) // Foo
+	fn := file.Decls[1].(*ast.FuncDecl)
 	call := fn.Body.List[0].(*ast.ExprStmt).X.(*ast.CallExpr)
 	id := call.Fun.(*ast.Ident)
 	if id.Obj == nil {
