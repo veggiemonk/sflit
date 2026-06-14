@@ -34,7 +34,6 @@ func Foo() {}
 	if len(ex) != 1 {
 		t.Fatalf("want 1, got %d", len(ex))
 	}
-	// The directive will attach as Doc since it sits immediately above.
 	if ex[0].Decl.(*ast.FuncDecl).Doc == nil && len(ex[0].LeadComms) == 0 {
 		t.Fatalf("//go:noinline directive lost")
 	}
@@ -51,7 +50,6 @@ func (a App) M() {}
 `)
 	ms, _ := selectDecls(f, Config{Receiver: "App"})
 	ex := extractMatches(fset, f, ms)
-	// The last matched decl (M) should carry the trailing orphan comment.
 	var tailLead []*ast.CommentGroup
 	for _, e := range ex {
 		if fd, ok := e.Decl.(*ast.FuncDecl); ok && fd.Name.Name == "M" {
@@ -67,8 +65,8 @@ func (a App) M() {}
 	if !found {
 		t.Fatalf("trailing orphan comment not attached to last matched decl")
 	}
-	// Extraction is read-only on the source: the orphan must still be in
-	// f.Comments until the move is applied post-validation.
+	// Extraction is read-only: the orphan must still be in source f.Comments
+	// until applyMove runs post-validation.
 	found = false
 	for _, cg := range f.Comments {
 		if strings.Contains(cg.Text(), "trailing orphan") {
@@ -78,8 +76,6 @@ func (a App) M() {}
 	if !found {
 		t.Fatalf("extractMatches mutated source file.Comments before applyMove")
 	}
-	// After the move is committed, the orphan must leave the source so it
-	// never prints twice.
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", f, nil, ex, true)
 	op.applyMove()
 	for _, cg := range f.Comments {
@@ -102,8 +98,8 @@ func Keep() {}
 `)
 	ms, _ := selectDecls(f, Config{Receiver: "App"})
 	ex := extractMatches(fset, f, ms)
-	// Keep is unmoved and is the last decl. The trailing comment must NOT
-	// travel — it belongs to the unmoved tail.
+	// The trailing comment belongs to the unmoved tail (Keep), so it must NOT
+	// travel.
 	for _, e := range ex {
 		for _, cg := range e.LeadComms {
 			if strings.Contains(cg.Text(), "trailing Keep") {
@@ -213,7 +209,6 @@ func Keep() {}
 	if !found {
 		t.Fatalf("matched decl's own trailing comment did not travel")
 	}
-	// Extraction is read-only; the comment leaves the source via applyMove.
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", f, nil, ex, true)
 	op.applyMove()
 	for _, cg := range f.Comments {
@@ -248,10 +243,9 @@ func Foo() {}
 	}
 }
 
-// TestExtract_LineDirectiveDoesNotStealDoc pins that comment-ownership
-// heuristics use physical line positions: a //line directive renumbers the
-// compiler-adjusted view, and judging layout through it misclassifies a
-// later doc comment as the previous decl's trailing comment.
+// Comment-ownership heuristics must use physical line positions: a //line
+// directive renumbers the compiler-adjusted view, and judging layout through
+// it misclassifies a later doc comment as the previous decl's trailing comment.
 func TestExtract_LineDirectiveDoesNotStealDoc(t *testing.T) {
 	fset, f := mustParse(t, `package p
 

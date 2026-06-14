@@ -2,6 +2,7 @@ package mover
 
 import (
 	"go/ast"
+	"go/token"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,12 +10,9 @@ import (
 	"testing"
 )
 
-// TestSameFile_CaseAliasedNewSinks pins sameFile catching two case-aliased
-// spellings of one NOT-YET-EXISTING sink (Box.go vs box.go). os.Stat of a
-// missing sink fails, so the pre-stat case-fold key (pathFoldKey) must report
-// them as one file up front — otherwise validatePlanSinks lets both through
-// and they clobber one inode at commit. The fold is in the key, so this needs
-// no case-insensitive filesystem.
+// os.Stat of a missing sink fails, so the pre-stat case-fold key
+// (pathFoldKey) must report two case-aliased not-yet-existing spellings as one
+// file, or both pass validatePlanSinks and clobber one inode at commit.
 func TestSameFile_CaseAliasedNewSinks(t *testing.T) {
 	dir := t.TempDir()
 	same, err := sameFile(filepath.Join(dir, "new", "Box.go"), filepath.Join(dir, "new", "box.go"))
@@ -26,8 +24,6 @@ func TestSameFile_CaseAliasedNewSinks(t *testing.T) {
 	}
 }
 
-// TestSameFile_DistinctNewSinksNotEqual is the negative control: two genuinely
-// different not-yet-existing sinks must not fold together.
 func TestSameFile_DistinctNewSinksNotEqual(t *testing.T) {
 	dir := t.TempDir()
 	same, err := sameFile(filepath.Join(dir, "new", "box.go"), filepath.Join(dir, "new", "crate.go"))
@@ -39,13 +35,10 @@ func TestSameFile_DistinctNewSinksNotEqual(t *testing.T) {
 	}
 }
 
-// TestSameFile_DistinctExistingCaseAliasedFiles pins that two GENUINELY
-// distinct files whose names differ only in case (Handler.go vs handler.go)
-// are reported as different when both exist on a case-sensitive volume. The
-// inode (os.SameFile) is ground truth once the sink exists; the pre-stat
-// case-fold key must not short-circuit and conflate them, or a legitimate
-// same-directory move between two such files is wrongly rejected on Linux.
-// Skipped on case-insensitive volumes, where the two names are one file.
+// The inode (os.SameFile) is ground truth once the sink exists; the pre-stat
+// case-fold key must not short-circuit and conflate two genuinely distinct
+// existing files (Handler.go vs handler.go), or a legitimate same-directory
+// move between them is wrongly rejected on a case-sensitive volume.
 func TestSameFile_DistinctExistingCaseAliasedFiles(t *testing.T) {
 	dir := t.TempDir()
 	lower := filepath.Join(dir, "handler.go")
@@ -56,8 +49,6 @@ func TestSameFile_DistinctExistingCaseAliasedFiles(t *testing.T) {
 	if err := os.WriteFile(upper, []byte("package p\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Probe case-sensitivity: if both names resolve to one inode, the volume
-	// is case-insensitive and the scenario under test cannot exist here.
 	li, err := os.Stat(lower)
 	if err != nil {
 		t.Fatal(err)
@@ -78,14 +69,35 @@ func TestSameFile_DistinctExistingCaseAliasedFiles(t *testing.T) {
 	}
 }
 
+// An existing source (Handler.go) and a not-yet-existing sink folding to the
+// same key (handler.go) must be reported as different on a case-sensitive
+// volume: os.Stat(sink) failing proves they are distinct files, so a same-dir
+// move to a new case-variant name is legitimate and must not be rejected.
+func TestSameFile_ExistingSourceNewCaseAliasedSink(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "Handler.go")
+	snk := filepath.Join(dir, "handler.go")
+	if err := os.WriteFile(src, []byte("package p\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(snk); err == nil {
+		t.Skip("case-insensitive volume: Handler.go and handler.go are one file")
+	}
+	same, err := sameFile(src, snk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same {
+		t.Fatal(
+			"sameFile = true for existing source and new case-aliased sink on a case-sensitive volume, want false (legitimate same-dir move)",
+		)
+	}
+}
+
 func TestValidate_EmptySelection(t *testing.T) {
 	fset, src := mustParse(t, "package p\nfunc Foo(){}\n")
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, nil, false)
-	if err := validateRenderOp(
-		op,
-		nil,
-		src,
-	); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "no declarations matched in src.go") {
 		t.Fatalf("want empty-selection err, got %v", err)
 	}
@@ -97,24 +109,95 @@ func TestValidate_PackageMismatch(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, sink, ex, false)
-	if err := validateRenderOp(op, sink, src); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), `sink sink.go has package "q", but source src.go has package "p"`) {
 		t.Fatalf("want package mismatch err, got %v", err)
 	}
 }
 
-func TestValidate_NewSinkRejectsBuildConstrainedSource(t *testing.T) {
+// A new sink inherits the source's explicit //go:build lines instead of being
+// rejected; the rejection branch fires only for existing sinks that differ.
+func TestValidate_NewSinkInheritsBuildConstrainedSource(t *testing.T) {
 	fset, src := mustParse(t, "//go:build linux\n\npackage p\nfunc Foo(){}\n")
 	ms, _ := selectDecls(src, Config{Regex: "^Foo", Move: true})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, nil, ex, true)
-	err := validateRenderOp(op, nil, src)
-	if err == nil {
-		t.Fatal("want build constraint err, got nil")
+	if err := validateRenderOp(op); err != nil {
+		t.Fatalf("new sink should inherit the source's build constraints, got %v", err)
 	}
-	want := "cannot move build-constrained declarations into sink with different build constraints: new sink without matching constraints for source src.go and sink sub/sink.go"
-	if err.Error() != want {
-		t.Fatalf("error = %q, want %q", err.Error(), want)
+}
+
+// Build constraints can come from a _GOOS/_GOARCH/_test filename suffix, not
+// just a //go:build line. The sink filename is fixed, so a filename-implied
+// mismatch is rejected for both new and existing sinks, in either direction.
+func TestValidate_FilenameImpliedConstraints(t *testing.T) {
+	const body = "package p\n\nfunc Foo(){}\n"
+	cases := []struct {
+		name     string
+		srcPath  string
+		sinkPath string
+		wantErr  string
+		newSink  bool
+	}{
+		{
+			name:     "constrained source into unconstrained new sink rejected",
+			srcPath:  "foo_linux.go",
+			sinkPath: "sub/bar.go",
+			newSink:  true,
+			wantErr:  "filename",
+		},
+		{
+			name:     "unconstrained source into constrained new sink rejected",
+			srcPath:  "foo.go",
+			sinkPath: "sub/bar_linux.go",
+			newSink:  true,
+			wantErr:  "filename",
+		},
+		{
+			name:     "matching filename constraints into new sink ok",
+			srcPath:  "foo_linux.go",
+			sinkPath: "sub/bar_linux.go",
+			newSink:  true,
+		},
+		{
+			name:     "constrained source into unconstrained existing sink rejected",
+			srcPath:  "foo_linux.go",
+			sinkPath: "sub/bar.go",
+			wantErr:  "filename",
+		},
+		{
+			name:     "test source into non-test sink rejected",
+			srcPath:  "foo_test.go",
+			sinkPath: "sub/bar.go",
+			newSink:  true,
+			wantErr:  "filename",
+		},
+		{
+			name:     "non-constraint suffix not treated as constraint",
+			srcPath:  "foo_handler.go",
+			sinkPath: "sub/bar.go",
+			newSink:  true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fset, src := mustParse(t, body)
+			ms, _ := selectDecls(src, Config{Regex: "^Foo", Move: true})
+			ex := extractMatches(fset, src, ms)
+			var sinkFset *token.FileSet
+			var sink *ast.File
+			if !tc.newSink {
+				sinkFset, sink = mustParse(t, "package p\n\nfunc Bar(){}\n")
+			}
+			op := buildRenderOp(fset, sinkFset, tc.srcPath, tc.sinkPath, src, sink, ex, true)
+			err := validateRenderOp(op)
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("want valid, got %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("want error containing %q, got %v", tc.wantErr, err)
+			}
+		})
 	}
 }
 
@@ -124,7 +207,7 @@ func TestValidate_ImportAliasCollision(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "both bind") {
 		t.Fatalf("want alias-collision err (sink output could not compile), got %v", err)
 	}
@@ -139,15 +222,14 @@ func TestValidate_ImportAliasSamePathOK(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	if err := validateRenderOp(op, sink, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("same alias for the same path is not a collision: %v", err)
 	}
 }
 
-// TestValidate_StrandedRefs covers the cross-directory stranding hole: the
-// sink is a different package instance, so a moved declaration referencing
-// a name that stays behind — or, on move, a remaining declaration
-// referencing a name that leaves — yields output that cannot compile.
+// A cross-directory sink is a different package instance, so a moved decl
+// referencing a name that stays behind — or a remaining decl referencing a
+// name that leaves — yields output that cannot compile.
 func TestValidate_StrandedRefs(t *testing.T) {
 	crossDirSink := filepath.Join("otherdir", "sink.go")
 	cases := []struct {
@@ -155,7 +237,7 @@ func TestValidate_StrandedRefs(t *testing.T) {
 		src     string
 		regex   string
 		sink    string
-		wantErr string // empty = valid
+		wantErr string
 		move    bool
 	}{
 		{
@@ -220,7 +302,7 @@ func TestValidate_StrandedRefs(t *testing.T) {
 		},
 		// The parser resolves composite-literal keys against file scope even
 		// when they are struct field names (go.dev/issue/45160). Field keys
-		// must not count as references…
+		// must not count as references; map keys and array indices must.
 		{
 			name:  "struct literal field key is not a reference",
 			src:   "package p\n\nfunc helper() int { return 1 }\n\ntype T struct{ helper int }\n\nfunc Foo() T { return T{helper: 1} }\n",
@@ -242,8 +324,6 @@ func TestValidate_StrandedRefs(t *testing.T) {
 			sink:  crossDirSink,
 			move:  true,
 		},
-		// …while map keys and array indices are expressions and must keep
-		// counting as references.
 		{
 			name:    "map literal key referencing a staying const is a reference",
 			src:     "package p\n\nconst key = \"k\"\n\nfunc Foo() map[string]int { return map[string]int{key: 1} }\n",
@@ -301,7 +381,7 @@ func TestValidate_StrandedRefs(t *testing.T) {
 			}
 			ex := extractMatches(fset, src, ms)
 			op := buildRenderOp(fset, nil, "src.go", tc.sink, src, nil, ex, tc.move)
-			err = validateRenderOp(op, nil, src)
+			err = validateRenderOp(op)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("want valid op, got %v", err)
@@ -321,11 +401,7 @@ func TestValidate_Collision(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-	if err := validateRenderOp(
-		op,
-		sink,
-		src,
-	); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "declaration Foo already exists in sink") {
 		t.Fatalf("want collision err, got %v", err)
 	}
@@ -337,13 +413,13 @@ func TestValidate_BlankIdentifierDoesNotCollide(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^_$"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-	if err := validateRenderOp(op, sink, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("blank identifiers should not collide, got %v", err)
 	}
 }
 
 func TestCollisionKeys_ParenthesizedReceiver(t *testing.T) {
-	// Legal but rare: a parenthesized receiver type must still produce a
+	// A parenthesized receiver type is legal but rare; it must still produce a
 	// collision key, or duplicate methods slip past validateRenderOp.
 	_, f := mustParse(t, "package p\nfunc (r (*T)) M() {}\n")
 	got := collisionKeys(f.Decls[0])
@@ -383,7 +459,7 @@ func TestValidate_CollisionUsesGoPackageNamespace(t *testing.T) {
 			ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 			ex := extractMatches(fset, src, ms)
 			op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-			if err := validateRenderOp(op, sink, src); err == nil ||
+			if err := validateRenderOp(op); err == nil ||
 				!strings.Contains(err.Error(), "declaration Foo already exists in sink") {
 				t.Fatalf("want package namespace collision err, got %v", err)
 			}
@@ -420,7 +496,7 @@ func TestValidate_OK(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-	if err := validateRenderOp(op, sink, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("want nil, got %v", err)
 	}
 }
@@ -430,7 +506,7 @@ func TestValidate_SameDirCopyRejected(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, ex, false)
-	err := validateRenderOp(op, nil, src)
+	err := validateRenderOp(op)
 	if err == nil {
 		t.Fatal("want same-directory copy err, got nil")
 	}
@@ -450,7 +526,7 @@ func TestValidate_SameDirCopyRejected_RelativeVsAbsoluteSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := buildRenderOp(fset, nil, "./src.go", abs, src, nil, ex, false)
-	if err := validateRenderOp(op, nil, src); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "cannot copy within the same directory") {
 		t.Fatalf("want same-directory copy err for mixed path spellings, got %v", err)
 	}
@@ -461,7 +537,7 @@ func TestValidate_SameDirMoveAllowed(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, ex, true)
-	if err := validateRenderOp(op, nil, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("same-directory move should be allowed, got %v", err)
 	}
 }
@@ -471,15 +547,14 @@ func TestValidate_CrossDirCopyAllowed(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, nil, ex, false)
-	if err := validateRenderOp(op, nil, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("cross-directory copy should be allowed, got %v", err)
 	}
 }
 
 // A validation failure must leave the parsed source AST exactly as parsed:
-// no decl drops, no spec splices, no comment consumption. This pins the
-// pipeline ordering (select/extract/buildRenderOp are read-only; mutation only
-// happens in applyMove, which Run calls after validateRenderOp succeeds).
+// select/extract/buildRenderOp are read-only; mutation only happens in
+// applyMove, which Run calls after validateRenderOp succeeds.
 func TestValidate_FailureLeavesSourceUntouched(t *testing.T) {
 	fset, src := mustParse(t, `package p
 
@@ -495,11 +570,10 @@ type (
 	}
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, sink, ex, true)
-	if err := validateRenderOp(op, sink, src); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "already exists in sink") {
 		t.Fatalf("want collision err, got %v", err)
 	}
-	// Validation failed before applyMove: source must be pristine.
 	gd := src.Decls[0].(*ast.GenDecl)
 	if len(gd.Specs) != 2 {
 		t.Fatalf("failed validation left source group spliced: %d specs", len(gd.Specs))
@@ -509,10 +583,6 @@ type (
 	}
 }
 
-// Sink-side mirrors of the source file-class guards: a generated sink must
-// not be appended to, and a dot-import sink defeats parse-level collision
-// detection (a moved Pi would collide with math's dot-imported Pi only at
-// compile time).
 func TestValidate_GeneratedSinkRejected(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")
@@ -531,7 +601,7 @@ func TestValidate_DotImportSinkRejected(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Pi$", Move: true})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", "sink.go", src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "dot import") {
 		t.Fatalf("want sink dot-import rejection, got %v", err)
 	}
@@ -543,14 +613,13 @@ func TestValidate_CgoSinkRejected(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", "sink/sink.go", src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "cannot write to cgo file") {
 		t.Fatalf("want cgo-sink rejection, got %v", err)
 	}
 }
 
 func TestValidate_GeneratedMarkerPastLine20(t *testing.T) {
-	// Marker after 20+ comment lines — old checker accepted, ast.IsGenerated should reject
 	var b strings.Builder
 	for range 25 {
 		b.WriteString("// comment line\n")
@@ -561,67 +630,62 @@ func TestValidate_GeneratedMarkerPastLine20(t *testing.T) {
 	ms, _ := selectDecls(file, Config{Regex: "^Generated"})
 	ex := extractMatches(fset, file, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", file, nil, ex, true)
-	err := validateRenderOp(op, nil, file)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "generated") {
 		t.Fatalf("want generated-file rejection for late marker, got %v", err)
 	}
 }
 
 func TestValidate_GeneratedMidSentenceNotRejected(t *testing.T) {
-	// Contains "Code generated" and "DO NOT EDIT" but not as anchored marker
 	src := "// Note: Code generated tools must add DO NOT EDIT. markers themselves\n\npackage p\n\nfunc Foo() {}\n"
 	fset, file := mustParse(t, src)
 	ms, _ := selectDecls(file, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, file, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", file, nil, ex, true)
-	if err := validateRenderOp(op, nil, file); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("mid-sentence mention should not trigger generated rejection, got %v", err)
 	}
 }
 
 func TestValidate_ImportAlias_SourceAliasVsSinkDecl(t *testing.T) {
-	// Direction A: source aliases "fmt" as f, sink declares var f = 1
 	fset, src := mustParse(t, "package p\n\nimport f \"fmt\"\n\nfunc Foo() { f.Println() }\n")
 	sinkFset, sink := mustParse(t, "package p\n\nvar f = 1\n\nfunc Bar() {}\n")
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "package level") {
 		t.Fatalf("want alias-vs-decl collision err, got %v", err)
 	}
 }
 
 func TestValidate_ImportAlias_MovedDeclVsSinkAlias(t *testing.T) {
-	// Direction B: sink imports "fmt" as foo, moved decl is func foo()
 	fset, src := mustParse(t, "package p\n\nfunc foo() {}\n\nfunc Foo() { foo() }\n")
 	sinkFset, sink := mustParse(t, "package p\n\nimport foo \"fmt\"\n\nfunc Bar() { foo.Println() }\n")
 	ms, _ := selectDecls(src, Config{Regex: "^foo$"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "shadow") {
 		t.Fatalf("want moved-decl-vs-sink-alias err, got %v", err)
 	}
 }
 
-// The four tests below close the implicit-name (unaliased) import holes that
-// the alias-only checks above miss: an unaliased import's package name must be
-// guessed at parse level (implicitImportName), so a collision against it was
-// previously invisible and the sink was written broken or miscompiled. Each is
-// a cross-directory split (the only configuration where these holes write
-// non-compiling output; same-dir pre-states don't compile).
+// The four tests below close the implicit-name (unaliased) import holes the
+// alias-only checks miss: an unaliased import's package name is guessed at
+// parse level (implicitImportName), so a collision against it was invisible
+// and the sink was written broken or miscompiled. Each is a cross-directory
+// split — the only configuration where these holes write non-compiling output.
 
-// Hole 1: sink unaliased `import "fmt"` vs source `import fmt "other/path"`.
 // carryNamedImports re-adds the source's `fmt` alias, redeclaring the sink's
-// own `fmt` binding — the written sink would not compile.
+// own unaliased `fmt` binding — the written sink would not compile.
 func TestValidate_ImportImplicit_SinkUnaliasedVsSourceAlias(t *testing.T) {
 	fset, src := mustParse(t, "package p\n\nimport fmt \"example.com/other\"\n\nfunc Foo() { fmt.X() }\n")
 	sinkFset, sink := mustParse(t, "package p\n\nimport \"fmt\"\n\nfunc Bar() { fmt.Println() }\n")
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "both bind") {
 		t.Fatalf("want unaliased-sink-vs-source-alias collision err, got %v", err)
 	}
@@ -630,23 +694,21 @@ func TestValidate_ImportImplicit_SinkUnaliasedVsSourceAlias(t *testing.T) {
 	}
 }
 
-// Hole 2: source unaliased `import "fmt"` vs sink alias `fmt "other/path"`.
-// The moved code's `fmt.Println` silently resolves to the sink's other/path —
-// a wrong-package miscompile, because goimports sees `fmt` already bound.
+// The moved code's `fmt.Println` would silently resolve to the sink's
+// fmt-aliased other/path — a wrong-package miscompile, exit 0.
 func TestValidate_ImportImplicit_SourceUnaliasedVsSinkAlias(t *testing.T) {
 	fset, src := mustParse(t, "package p\n\nimport \"fmt\"\n\nfunc Foo() { fmt.Println() }\n")
 	sinkFset, sink := mustParse(t, "package p\n\nimport fmt \"example.com/other\"\n\nfunc Bar() { fmt.X() }\n")
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "both bind") {
 		t.Fatalf("want source-unaliased-vs-sink-alias collision err, got %v", err)
 	}
 }
 
-// Hole 3: a moved declaration named like a sink unaliased import's package
-// (`func fmt` into a sink using `fmt.Println`). goimports prunes the now
+// A moved `func fmt` into a sink using `fmt.Println`: goimports prunes the now
 // shadowed import and the written sink does not compile, exit 0.
 func TestValidate_ImportImplicit_MovedDeclVsSinkUnaliasedImport(t *testing.T) {
 	fset, src := mustParse(t, "package p\n\nfunc fmt() int { return 0 }\n")
@@ -654,31 +716,28 @@ func TestValidate_ImportImplicit_MovedDeclVsSinkUnaliasedImport(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^fmt$"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "shadow") {
 		t.Fatalf("want moved-decl-vs-sink-unaliased-import err, got %v", err)
 	}
 }
 
-// Hole 4: a sink declaration shadows the moved code's unaliased-import usage
-// (sink `func fmt` vs source `import "fmt"; fmt.Println`). The moved `fmt.X`
-// resolves to the sink's declaration instead of the package.
+// A sink `func fmt` shadows the moved code's `import "fmt"; fmt.Println`: the
+// moved `fmt.X` resolves to the sink's declaration instead of the package.
 func TestValidate_ImportImplicit_SinkDeclVsSourceUnaliasedImport(t *testing.T) {
 	fset, src := mustParse(t, "package p\n\nimport \"fmt\"\n\nfunc Foo() { fmt.Println() }\n")
 	sinkFset, sink := mustParse(t, "package p\n\nfunc fmt() int { return 0 }\n\nfunc Bar() {}\n")
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "package level") {
 		t.Fatalf("want sink-decl-vs-source-unaliased-import err, got %v", err)
 	}
 }
 
 // TestImplicitImportName pins the goimports-style heuristic used to guess an
-// unaliased import's local binding. The last group is the accepted
-// false-positive class: the guess differs from the real package name, so a
-// collision check keyed on it can over-reject (escape hatch: explicit alias).
+// unaliased import's local binding.
 func TestImplicitImportName(t *testing.T) {
 	cases := []struct {
 		path, want string
@@ -702,8 +761,7 @@ func TestImplicitImportName(t *testing.T) {
 
 // skipUnlessCaseInsensitive probes whether dir's filesystem aliases case
 // (writes "probe.go", stats "PROBE.GO": SameFile iff case-insensitive) and
-// skips the test on case-sensitive volumes. Same idiom as
-// TestLockAllCaseInsensitiveDedup in write_test.go.
+// skips the test on case-sensitive volumes.
 func skipUnlessCaseInsensitive(t *testing.T, dir string) {
 	t.Helper()
 	probe := filepath.Join(dir, "probe.go")
@@ -717,7 +775,6 @@ func skipUnlessCaseInsensitive(t *testing.T, dir string) {
 	probeUpper := filepath.Join(dir, "PROBE.GO")
 	infoB, err := os.Stat(probeUpper)
 	if err != nil {
-		// ENOENT on a case-sensitive FS — skip.
 		t.Skipf("FS is case-sensitive (stat %q: %v) — case-insensitive volumes only", probeUpper, err)
 	}
 	if !os.SameFile(infoA, infoB) {
@@ -725,11 +782,9 @@ func skipUnlessCaseInsensitive(t *testing.T, dir string) {
 	}
 }
 
-// TestValidate_SourceIsSinkRejected pins the identity guard: a file cannot
-// be its own sink. Without it, a move renders the source without the
-// selected declarations and rename-overwrites the just-written sink, so a
-// blank-identifier declaration (no collision key to save it accidentally)
-// silently vanishes while the run exits 0.
+// Without the identity guard, a move renders the source without the selected
+// declarations and rename-overwrites the just-written sink, so a blank
+// identifier (no collision key to save it) silently vanishes, exit 0.
 func TestValidate_SourceIsSinkRejected(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -758,10 +813,8 @@ func TestValidate_SourceIsSinkRejected(t *testing.T) {
 	}
 }
 
-// TestValidate_SourceIsSinkRejected_CaseAlias covers the same identity
-// guard reached through a case-aliased sink spelling: on a case-insensitive
-// volume (macOS APFS default) "a.go" and "A.go" are one file, so a
-// byte-compare of the paths alone misses the identity.
+// On a case-insensitive volume (macOS APFS default) "a.go" and "A.go" are one
+// file, so a byte-compare of the paths alone misses the source==sink identity.
 func TestValidate_SourceIsSinkRejected_CaseAlias(t *testing.T) {
 	dir := t.TempDir()
 	skipUnlessCaseInsensitive(t, dir)
@@ -781,10 +834,8 @@ func TestValidate_SourceIsSinkRejected_CaseAlias(t *testing.T) {
 	}
 }
 
-// TestValidate_SameDirCopyRejected_CaseAliasedDir covers sameDir against
-// case-variant directory spellings: on a case-insensitive volume pkg/ and
-// PKG/ are one directory, so a copy into "PKG/b.go" would write a duplicate
-// declaration into the source's own package.
+// On a case-insensitive volume pkg/ and PKG/ are one directory, so a copy into
+// "PKG/b.go" would write a duplicate declaration into the source's own package.
 func TestValidate_SameDirCopyRejected_CaseAliasedDir(t *testing.T) {
 	dir := t.TempDir()
 	skipUnlessCaseInsensitive(t, dir)

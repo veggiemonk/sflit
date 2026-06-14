@@ -57,8 +57,12 @@ func TestParseSnapshotHash(t *testing.T) {
 	if !snap.exists {
 		t.Fatal("snapshot of existing file must have exists=true")
 	}
-	if snap.path != p {
-		t.Fatalf("path: got %q want %q", snap.path, p)
+	wantPath, err := canonicalPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.path != wantPath {
+		t.Fatalf("path: got %q want %q", snap.path, wantPath)
 	}
 	if want := sha256.Sum256(content); snap.sum != want {
 		t.Fatalf("sum mismatch: got %x want %x", snap.sum, want)
@@ -77,14 +81,18 @@ func TestParseSnapshotMissingSink(t *testing.T) {
 	if snap.exists {
 		t.Fatal("snapshot of missing file must have exists=false")
 	}
-	if snap.path != p {
-		t.Fatalf("path: got %q want %q", snap.path, p)
+	wantPath, err := canonicalPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.path != wantPath {
+		t.Fatalf("path: got %q want %q", snap.path, wantPath)
 	}
 }
 
 func TestParse_ObjectResolutionEnabled(t *testing.T) {
-	// validateNoStrandedRefs depends on id.Obj != nil for package-level references.
-	// This test guards against parser.SkipObjectResolution being added to parseGoFile.
+	// validateStrandedRefs depends on id.Obj != nil; guards against
+	// parser.SkipObjectResolution being added to parseGoFile.
 	src := "package p\n\nfunc helper() {}\n\nfunc Foo() { helper() }\n"
 	dir := t.TempDir()
 	path := filepath.Join(dir, "p.go")
@@ -95,14 +103,13 @@ func TestParse_ObjectResolutionEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Find the call to helper() inside Foo and check Obj is set.
-	fn := file.Decls[1].(*ast.FuncDecl) // Foo
+	fn := file.Decls[1].(*ast.FuncDecl)
 	call := fn.Body.List[0].(*ast.ExprStmt).X.(*ast.CallExpr)
 	id := call.Fun.(*ast.Ident)
 	if id.Obj == nil {
 		t.Fatal(
 			"parseGoFile returned file with Obj=nil for local reference;" +
-				" validateNoStrandedRefs would silently miss it" +
+				" validateStrandedRefs would silently miss it" +
 				" — do not add parser.SkipObjectResolution",
 		)
 	}

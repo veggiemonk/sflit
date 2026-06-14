@@ -45,10 +45,6 @@ func matchNames(ms []match) []string {
 }
 
 func TestSelectRegexOnly_MatchesAllKinds(t *testing.T) {
-	// regex-only mode matches funcs, methods, vars, consts, and types
-	// by name. Prior behaviour (regex-only = free funcs only) forced
-	// callers to issue N invocations for a mixed split; the new
-	// semantic collapses it to one.
 	_, f := mustParse(t, `package p
 
 func FilterFunc() {}
@@ -95,8 +91,8 @@ func TestSelectRegexOnly_NoMatch(t *testing.T) {
 }
 
 func TestSelectRegexOnly_InitCopyRejected(t *testing.T) {
-	// Copying init into a same-package sink duplicates it: Go allows
-	// multiple init funcs, so it compiles but runs init twice.
+	// Go allows multiple init funcs, so copying one compiles but runs init
+	// twice — hence the rejection.
 	_, f := mustParse(t, "package p\nfunc init(){}\n")
 	_, err := selectDecls(f, Config{Regex: "^init$"})
 	if err == nil || !strings.Contains(err.Error(), "cannot move or copy init function") {
@@ -153,7 +149,6 @@ func (m MyStruct) Foo() {}
 		t.Fatal(err)
 	}
 	got := matchNames(ms)
-	// Want: "type MyStruct", "Foo" — NOT "type Helper"
 	want := map[string]bool{"type MyStruct": true, "Foo": true}
 	if len(got) != len(want) {
 		t.Fatalf("got %v want keys %v", got, want)
@@ -163,8 +158,7 @@ func (m MyStruct) Foo() {}
 			t.Fatalf("unexpected %q in %v", g, got)
 		}
 	}
-	// Also verify Helper still exists in the original file.Decls; selection
-	// is read-only on the source.
+	// Selection is read-only: Helper must still exist in the source file.Decls.
 	var helperFound bool
 	for _, d := range f.Decls {
 		if gd, ok := d.(*ast.GenDecl); ok {
@@ -193,7 +187,6 @@ func (r *R[T]) C() {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Expect: type R, A, B, C (4 matches)
 	got := matchNames(ms)
 	if len(got) != 4 {
 		t.Fatalf("want 4 matches, got %v", got)
@@ -353,8 +346,7 @@ const (
 }
 
 // Selection must be pure: it describes what to take without touching the
-// source AST, in both copy and move mode. The move-time splice happens in
-// renderOp.applyMove, after validation.
+// source AST in either mode. The move-time splice happens in applyMove.
 func TestSelectDecls_PureOnPartialTypeGroup(t *testing.T) {
 	for _, move := range []bool{false, true} {
 		_, f := mustParse(t, `package p

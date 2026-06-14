@@ -5,32 +5,12 @@ import (
 	"go/token"
 )
 
-// extraction is one match staged for the sink: the decl plus every comment
-// group that must travel with it (free-floating leads, attached docs, inline
-// trailing comments, in-body free comments, and trailing-orphan comments
-// when this is the last matched decl). Origin is carried over from the
-// match so renderOp.applyMove can splice synthetic specs out of the source
-// group on move.
 type extraction struct {
 	Decl      ast.Decl
 	Origin    *specOrigin
 	LeadComms []*ast.CommentGroup
 }
 
-// extractMatches gathers, for each matched decl, every comment group that
-// travels with it to the sink. For each non-synthetic match, the span
-// (prevDeclEnd, decl.End()] is swept so leading free-floating comments,
-// attached doc comments, in-body comments, and trailing inline comments
-// all come along. A comment group starting on the same line as a decl's
-// End() belongs to that decl: the sweep skips groups on the previous
-// boundary's last line (they stay with the unmoved decl or package
-// clause) and extends to groups on the matched decl's own last line.
-// When the last decl(s) in the file are all matched, comments after the
-// final unmoved decl (or package clause) travel with the last matched
-// decl. For synthetic matches (specs split out of a partial GenDecl),
-// spec-level Doc/Comment groups are captured directly from the spec
-// nodes.
-//
 // extractMatches is read-only on file: captured comments are removed from
 // file.Comments by renderOp.applyMove (move only, after validation) so they
 // never print twice from a moved-from source.
@@ -83,8 +63,7 @@ func extractMatches(fset *token.FileSet, file *ast.File, matches []match) []extr
 			}
 			cgLine := fset.PositionFor(cg.Pos(), false).Line
 			if cgLine == lowerLine {
-				// Same-line trailing comment of the previous boundary
-				// (unmoved decl or package clause): it stays behind.
+				// Same-line trailing comment of the previous boundary stays behind.
 				continue
 			}
 			if cg.End() <= upper || cgLine == upperLine {
@@ -126,10 +105,6 @@ func extractMatches(fset *token.FileSet, file *ast.File, matches []match) []extr
 	return out
 }
 
-// commentsOfDecl gathers comment groups attached to a decl's AST nodes.
-// Used for synthetic matches whose comments live in the source file's
-// Comments slice — those cgs must travel to the sink and, on move, be
-// removed from the source (renderOp.applyMove) so they print exactly once.
 func commentsOfDecl(d ast.Decl) []*ast.CommentGroup {
 	var out []*ast.CommentGroup
 	switch x := d.(type) {
@@ -170,10 +145,6 @@ func commentsOfDecl(d ast.Decl) []*ast.CommentGroup {
 	return out
 }
 
-// lastMatchedTailDecl returns the last decl in decls whose suffix (from
-// that decl to the end of the slice) is entirely matched. It reports
-// false when the final decl is not matched — in that case, trailing
-// comments logically belong to the unmoved tail and should stay.
 func lastMatchedTailDecl(decls []ast.Decl, matchSet map[ast.Decl]bool) (ast.Decl, bool) {
 	if len(decls) == 0 {
 		return nil, false
@@ -185,7 +156,6 @@ func lastMatchedTailDecl(decls []ast.Decl, matchSet map[ast.Decl]bool) (ast.Decl
 	return last, true
 }
 
-// removeDecls returns a slice with the given decls filtered out, preserving order.
 func removeDecls(all []ast.Decl, drop map[ast.Decl]bool) []ast.Decl {
 	out := make([]ast.Decl, 0, len(all))
 	for _, d := range all {

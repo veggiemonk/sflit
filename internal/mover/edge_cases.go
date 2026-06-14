@@ -3,26 +3,118 @@ package mover
 import (
 	"go/ast"
 	"go/build/constraint"
+	"iter"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
-func buildConstraintLinesFromAST(file *ast.File) []string {
-	if file == nil {
-		return nil
-	}
-	var lines []string
-	for _, group := range file.Comments {
-		if group.Pos() > file.Package {
-			break
+func buildConstraintComments(file *ast.File) iter.Seq[*ast.Comment] {
+	return func(yield func(*ast.Comment) bool) {
+		if file == nil {
+			return
 		}
-		for _, comment := range group.List {
-			text := strings.TrimSpace(comment.Text)
-			if isBuildConstraintLine(text) {
-				lines = append(lines, text)
+		for _, group := range file.Comments {
+			if group.Pos() > file.Package {
+				break
+			}
+			for _, comment := range group.List {
+				if isBuildConstraintLine(strings.TrimSpace(comment.Text)) {
+					if !yield(comment) {
+						return
+					}
+				}
 			}
 		}
 	}
+}
+
+func buildConstraintLinesFromAST(file *ast.File) []string {
+	var lines []string
+	for comment := range buildConstraintComments(file) {
+		lines = append(lines, strings.TrimSpace(comment.Text))
+	}
 	return lines
+}
+
+// filenameImpliedConstraints returns the build constraints a Go filename
+// implies through its _GOOS / _GOARCH / _test suffixes. It mirrors go/build's
+// goodOSArchFile grammar; returned tokens are sorted so two filenames compare as
+// sets. This catches a hole the //go:build-line check alone misses: the sink
+// cannot be renamed to carry the suffix.
+func filenameImpliedConstraints(path string) []string {
+	name := filepath.Base(path)
+	name, _, _ = strings.Cut(name, ".")
+	parts := strings.Split(name, "_")
+	var tags []string
+	if n := len(parts); n > 0 && parts[n-1] == "test" {
+		tags = append(tags, "test")
+		parts = parts[:n-1]
+	}
+	switch n := len(parts); {
+	case n >= 2 && knownOS[parts[n-2]] && knownArch[parts[n-1]]:
+		tags = append(tags, parts[n-2], parts[n-1])
+	case n >= 1 && (knownOS[parts[n-1]] || knownArch[parts[n-1]]):
+		tags = append(tags, parts[n-1])
+	}
+	slices.Sort(tags)
+	return tags
+}
+
+// knownOS and knownArch are the GOOS/GOARCH values Go recognizes in filename
+// suffixes. Copied from the Go standard library's internal/syslist
+// (BSD-licensed, © The Go Authors) because the tables are unexported there. The
+// list is append-only by Go's own contract ("Do not remove from this list, as
+// it is used for filename matching"), but a verbatim copy can still lag the
+// running toolchain when Go adds a new value — TestKnownOSArchNotStale ratchets
+// against `go tool dist list` so that gap fails loud instead of silently
+// passing a constraint-stripping move.
+var knownOS = map[string]bool{
+	"aix":       true,
+	"android":   true,
+	"darwin":    true,
+	"dragonfly": true,
+	"freebsd":   true,
+	"hurd":      true,
+	"illumos":   true,
+	"ios":       true,
+	"js":        true,
+	"linux":     true,
+	"nacl":      true,
+	"netbsd":    true,
+	"openbsd":   true,
+	"plan9":     true,
+	"solaris":   true,
+	"wasip1":    true,
+	"windows":   true,
+	"zos":       true,
+}
+
+var knownArch = map[string]bool{
+	"386":         true,
+	"amd64":       true,
+	"amd64p32":    true,
+	"arm":         true,
+	"armbe":       true,
+	"arm64":       true,
+	"arm64be":     true,
+	"loong64":     true,
+	"mips":        true,
+	"mipsle":      true,
+	"mips64":      true,
+	"mips64le":    true,
+	"mips64p32":   true,
+	"mips64p32le": true,
+	"ppc":         true,
+	"ppc64":       true,
+	"ppc64le":     true,
+	"riscv":       true,
+	"riscv64":     true,
+	"s390":        true,
+	"s390x":       true,
+	"sparc":       true,
+	"sparc64":     true,
+	"wasm":        true,
 }
 
 func sameStringSlice(a, b []string) bool {
@@ -50,12 +142,10 @@ func fileImportsC(file *ast.File) bool {
 	return false
 }
 
-// travellingDirectives reports whether any comment group travelling with
-// the extracted declarations carries a //go:embed or //go:linkname
-// directive. Both are file-sensitive: each requires a file-scoped blank
-// import in the file carrying it (`_ "embed"` / `_ "unsafe"`), embed
-// patterns resolve relative to the file's directory, and linkname binds a
-// symbol of the file's package.
+// travellingDirectives reports //go:embed or //go:linkname directives among the
+// travelling comments. Both are file-sensitive: each needs a file-scoped blank
+// import (`_ "embed"` / `_ "unsafe"`), embed patterns resolve relative to the
+// file's directory, and linkname binds a symbol of the file's package.
 func travellingDirectives(extracted []extraction) (embed, linkname bool) {
 	for _, e := range extracted {
 		for _, cg := range e.LeadComms {
@@ -72,8 +162,7 @@ func travellingDirectives(extracted []extraction) (embed, linkname bool) {
 	return embed, linkname
 }
 
-// isDirective reports whether text is the //go:<name> compiler directive —
-// exact name match, so "//go:embedded" does not read as embed.
+// isDirective requires an exact name match, so "//go:embedded" does not read as embed.
 func isDirective(text, name string) bool {
 	rest, ok := strings.CutPrefix(text, "//go:"+name)
 	return ok && (rest == "" || rest[0] == ' ' || rest[0] == '\t')

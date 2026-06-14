@@ -27,8 +27,6 @@ var goldenDir = func() string {
 	return filepath.Join(wd, "testdata", "golden")
 }()
 
-// checkGolden compares got against the named golden file, rewriting it
-// instead when -update is set.
 func checkGolden(t *testing.T, name string, got []byte) {
 	t.Helper()
 	path := filepath.Join(goldenDir, name)
@@ -62,8 +60,7 @@ func TestGoldenToolSchema(t *testing.T) {
 	checkGolden(t, "tool_schema.json", toolSchemaJSON())
 }
 
-// TestGoldenJSONMove pins the full -json success payload through the real
-// CLI. Relative paths via t.Chdir keep the payload machine-independent.
+// Relative paths via t.Chdir keep the payload machine-independent.
 func TestGoldenJSONMove(t *testing.T) {
 	dir := t.TempDir()
 	src := "package p\n\nfunc FilterA() int { return 1 }\n\nfunc FilterB() int { return 2 }\n\nfunc Other() int { return 3 }\n"
@@ -83,4 +80,29 @@ func TestGoldenJSONMove(t *testing.T) {
 		t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
 	}
 	checkGolden(t, "json_move.json", stdout.Bytes())
+}
+
+// Stderr is asserted absent: -json routes the failure to stdout.
+func TestGoldenJSONError(t *testing.T) {
+	dir := t.TempDir()
+	src := "package p\n\nfunc Other() int { return 3 }\n"
+	if err := os.WriteFile(filepath.Join(dir, "big.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	var stdout, stderr bytes.Buffer
+	code := RunCLI(
+		[]string{"-source", "big.go", "-sink", "filter.go", "-regex", "^NoMatch", "-json"},
+		nil,
+		&stdout,
+		&stderr,
+	)
+	if code != 1 {
+		t.Fatalf("exit %d (want 1), stderr:\n%s", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("want empty stderr on -json failure, got:\n%s", stderr.String())
+	}
+	checkGolden(t, "json_error.json", stdout.Bytes())
 }

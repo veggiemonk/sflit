@@ -7,8 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A broken stdout pipe or encode failure while writing `-json` output is no
+  longer swallowed: both the success (`Result`/`PlanResult`) and failure
+  (error object) JSON paths now surface the encode error on stderr and exit
+  non-zero instead of reporting success.
+
 ### Added
 
+- Structured JSON errors on failure with `-json`. A failed run now prints a
+  `{"error", "kind", "attempts"}` object to stdout (previously only a
+  plain-text line went to stderr), so a JSON consumer gets a parseable
+  failure with the same `attempts` field as the success payload. `kind` is one
+  of `usage` (invalid invocation/plan shape, exit 2), `no_match` (the
+  selection matched nothing, exit 1), `conflict` (a concurrent write exhausted
+  `-retries`, exit 1), or `failed` (any other operation error, exit 1). Exit
+  codes are unchanged. Malformed command-line arguments rejected before the
+  run starts still report on stderr. The taxonomy is documented in `-h` and
+  `--tool-schema` (a top-level `json_errors` section) and golden-pinned.
 - `sflit -plan <file.json>` (or `-plan -` to read from stdin): batch mode
   (ADR-0002). Applies N splits from one source in a single process and
   commits every sink plus the rewritten source as one atomic N+1-file write,
@@ -95,6 +112,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Splits into a sink that imports a different path under an alias the
   source also uses are now rejected; the carried named import would have
   declared the alias twice and the sink would not compile.
+- A new sink now inherits the source's explicit `//go:build` lines instead
+  of being rejected, so splitting a build-constrained file (e.g. carving
+  declarations out of a `//go:build linux` file into a brand-new sink) just
+  works; the rendered sink carries the constraint lines. An existing sink
+  still must already carry identical lines. Additionally, filename-implied
+  constraints (`_GOOS`/`_GOARCH`/`_test` suffixes) are now validated on both
+  filenames — the sink cannot be renamed — so moving from `foo_linux.go`
+  into `bar.go` is rejected for new and existing sinks alike, closing a
+  previously silent hole where a name-derived constraint was ignored.
 
 ### Changed
 
@@ -105,6 +131,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The commit atom and its lock now operate on the symlink-resolved real path,
+  not the spelled path. Snapshot paths are canonicalized at parse time
+  (`canonicalPath`: longest existing ancestor resolved via
+  `filepath.EvalSymlinks`, the not-yet-existing remainder appended), so two
+  symlink spellings of one target — whether the file itself or a parent
+  directory is the symlink — take one lock and write the same inode instead of
+  racing for distinct locks, and a rename now writes *through* a symlinked sink
+  to its real inode rather than replacing the link with a regular file.
+  Hard-link aliases (one inode, two paths) remain a documented out-of-scope
+  limitation. `pathFoldKey` shares the same resolver.
 - Import-collision validation now covers unaliased imports, closing four
   holes that wrote broken or miscompiled sinks. The alias-only check missed:
   a sink `import "fmt"` colliding with a source `import fmt "other/path"`

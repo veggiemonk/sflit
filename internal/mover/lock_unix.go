@@ -24,7 +24,6 @@ func flockRetry(f *os.File, how int) error {
 	}
 }
 
-// flockExclusive blocks until an exclusive lock is held on f.
 func flockExclusive(f *os.File) error { return flockRetry(f, syscall.LOCK_EX) }
 
 // funlock releases the lock held on f. Closing f would also release it;

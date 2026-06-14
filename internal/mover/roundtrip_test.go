@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// readBack reads a written output file, failing the test on error so a
-// missing file surfaces as itself rather than as a confusing oracle diff.
 func readBack(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Clean(path))
@@ -48,7 +46,6 @@ func Other() int { return Keeper{n: 1}.FilterCount() }
 `
 	writeFile(t, a, original)
 
-	// move FilterA, FilterB, Keeper.FilterCount from a.go to b.go
 	if _, err := Run(Config{Source: a, Sink: b, Regex: "^Filter", Move: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +54,6 @@ func Other() int { return Keeper{n: 1}.FilterCount() }
 		t.Fatalf("after move: %v", err)
 	}
 
-	// move them back from b.go to a.go
 	if _, err := Run(Config{Source: b, Sink: a, Regex: "^Filter", Move: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +63,6 @@ func Other() int { return Keeper{n: 1}.FilterCount() }
 	}
 }
 
-// A partial split of a grouped var: the moved spec leaves its group, comes
-// back as a standalone decl, and the spec-level oracle must see equality.
 func TestRoundTrip_GroupedVarPartial(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")
@@ -102,8 +96,6 @@ func Other() int { return limit + len(name) }
 	}
 }
 
-// A moved decl that uses an aliased import: goimports cannot infer the
-// alias from the identifier, so the rendered sink must carry the import.
 func TestRun_AliasedImport_NewSink(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")
@@ -128,9 +120,6 @@ func Other() { f.Println("o") }
 	}
 }
 
-// Copy into a different directory: the sink has no sibling files, so
-// goimports cannot learn the alias from the package — the render itself
-// must carry the named import or the written sink does not compile.
 func TestRun_AliasedImport_CopyNewDir(t *testing.T) {
 	dir := t.TempDir()
 	sub := filepath.Join(dir, "sub")
@@ -197,10 +186,8 @@ func Existing() {}
 	}
 }
 
-// TestMove_MixedSyntheticAndFuncKeepDocComments mixes both match kinds: a
-// func (non-synthetic) declared before a partially narrowed var group
-// (synthetic). The synthetic match must not be emitted ahead of the func,
-// or go/printer flushes the func's doc comment before the var prints.
+// A synthetic (narrowed var group) match emitted ahead of an earlier func
+// makes go/printer flush the func's doc comment before the var prints.
 func TestMove_MixedSyntheticAndFuncKeepDocComments(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")

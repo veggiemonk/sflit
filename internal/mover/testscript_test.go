@@ -15,11 +15,8 @@ func TestMain(m *testing.M) {
 		"sflit": func() {
 			os.Exit(mover.RunCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 		},
-		// gotypecheck <file.go>... runs the go/types compile oracle over the
-		// given files as one package, so scripts can assert that split output
-		// still forms a valid package — not merely that the expected bytes
-		// were written. Files are explicit (not a directory glob) because the
-		// script work dir keeps expected_*.go fixtures next to the outputs.
+		// Files are explicit (not a directory glob) because the script work
+		// dir keeps expected_*.go fixtures next to the outputs.
 		"gotypecheck": func() {
 			if err := mover.TypeCheckFiles(os.Args[1:]...); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -28,8 +25,7 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		},
 		// sflit-lockhold / sflit-lockstress are child processes for the
-		// multi-process lock tests in lock_multiprocess_test.go (ADR-0001
-		// release-on-death and cross-process lock-ordering claims).
+		// multi-process lock tests in lock_multiprocess_test.go.
 		"sflit-lockhold": func() {
 			if len(os.Args) != 2 {
 				fmt.Fprintln(os.Stderr, "usage: sflit-lockhold <target>")

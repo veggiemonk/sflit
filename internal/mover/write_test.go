@@ -41,7 +41,7 @@ func TestWritePair_NewSink(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
 	_ = os.WriteFile(s, []byte("old"), 0o600)
-	k := filepath.Join(dir, "new.go") // does not exist
+	k := filepath.Join(dir, "new.go")
 	if err := newMoveCommit(
 		newFileSnapshot(s, []byte("old")),
 		[]byte("A"),
@@ -56,12 +56,10 @@ func TestWritePair_NewSink(t *testing.T) {
 	}
 }
 
-// TestLockAllCanonicalOrdering regresses an AB-BA deadlock: lock order must
-// be process-independent, so lockAll has to canonicalize paths before
-// sorting. Here the same two files are spelled so the raw strings sort in
-// opposite orders ("z/.." places the a.go alias lexically after b.go);
-// without canonicalization the two committers lock in opposite order and
-// block forever in flock, which has no deadlock detection.
+// Regresses an AB-BA deadlock: lockAll must canonicalize before sorting. The
+// "z/.." alias makes a.go's raw string sort after b.go, so without
+// canonicalization the two committers lock in opposite order and block forever
+// in flock, which has no deadlock detection.
 func TestLockAllCanonicalOrdering(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")
@@ -94,12 +92,10 @@ func TestLockAllCanonicalOrdering(t *testing.T) {
 	}
 }
 
-// TestCanonicalLockOrderCwdIndependent pins the property the e0ab1ed
-// deadlock fix rests on, deterministically: two processes spelling the same
-// two files cwd-relative from different working directories — raw spellings
-// sorting in opposite orders — must still compute the same acquisition
-// sequence. t.Chdir stands in for the second process; the real two-process
-// version is TestLockNoCrossProcessDeadlock.
+// Two processes spelling the same two files cwd-relative from different
+// working directories — raw spellings sorting in opposite orders — must still
+// compute the same acquisition sequence. t.Chdir stands in for the second
+// process; the real two-process version is TestLockNoCrossProcessDeadlock.
 func TestCanonicalLockOrderCwdIndependent(t *testing.T) {
 	work := t.TempDir()
 	adir := filepath.Join(work, "a")
@@ -131,9 +127,9 @@ func TestCanonicalLockOrderCwdIndependent(t *testing.T) {
 	}
 }
 
-// TestLockAllDuplicatePaths regresses a self-deadlock: locks exclude between
-// file descriptors, so two snapshots naming the same file must collapse to
-// one sidecar lock instead of blocking forever on a second fd.
+// Regresses a self-deadlock: locks exclude between file descriptors, so two
+// snapshots naming the same file must collapse to one sidecar lock instead of
+// blocking forever on a second fd.
 func TestLockAllDuplicatePaths(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.go")
 	c := lockCommit(fileSnapshot{path: p}, fileSnapshot{path: p})
@@ -180,7 +176,6 @@ func TestCommitConflict_SourceChanged(t *testing.T) {
 	s := filepath.Join(dir, "a.go")
 	k := filepath.Join(dir, "b.go")
 	snap := snapshotted(t, s, "original")
-	// Another writer lands between parse and commit.
 	if err := os.WriteFile(s, []byte("mutated"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -255,10 +250,9 @@ func TestCommitClean_WritesBoth(t *testing.T) {
 	}
 }
 
-// Copy mode writes only the sink, but a mutated source still conflicts:
-// the rendered sink was derived from a stale parse. The source snapshot
-// lives in verifyOnly (not snaps) — mirroring production: copy locks only
-// the sink sidecar and verifies the source lock-free.
+// Copy mode writes only the sink, but a mutated source still conflicts: the
+// rendered sink was derived from a stale parse. The source snapshot lives in
+// verifyOnly, so copy locks only the sink sidecar and verifies source lock-free.
 func TestCommitSingle_VerifiesSourceSnapshot(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
@@ -276,8 +270,7 @@ func TestCommitSingle_VerifiesSourceSnapshot(t *testing.T) {
 }
 
 // noTempLitter asserts no temp file survived in dir: every failure path in
-// the commit atom must clean up after itself, or aborted runs accumulate
-// big.go.tmp* turds next to the sources.
+// the commit atom must clean up, or aborted runs accumulate *.tmp* files.
 func noTempLitter(t *testing.T, dir string) {
 	t.Helper()
 	litter, err := filepath.Glob(filepath.Join(dir, "*.tmp*"))
@@ -289,24 +282,18 @@ func noTempLitter(t *testing.T, dir string) {
 	}
 }
 
-// TestWritePair_SinkRenameFails pins half of ADR-0001's atomicity story:
-// the sink is renamed first, so when that rename fails the source has not
-// been touched — no declarations were removed without landing anywhere.
-// The beforeRename seam drops a directory at the sink target under the locks
-// (after verify), so the sink rename fails deterministically (rename onto a
-// directory is EISDIR) with the pre-images genuinely verified — the path
-// verify now guards for every written entry.
+// ADR-0001 atomicity: the sink is renamed first, so when that rename fails the
+// source has not been touched — no declarations removed without landing. The
+// beforeRename seam drops a directory at the sink target under the locks
+// (after verify) so the sink rename fails deterministically (EISDIR).
 func TestWritePair_SinkRenameFails(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
 	srcSnap := snapshotted(t, s, "original")
-	k := filepath.Join(dir, "b.go") // new sink
+	k := filepath.Join(dir, "b.go")
 
 	com := newMoveCommit(srcSnap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved"))
 	com.beforeRename = func() {
-		// Put a directory where the sink would land: its rename (first in move
-		// order) then fails before the source is touched. k was absent at
-		// verify, so this is a genuine post-verify rename failure.
 		_ = os.Mkdir(k, 0o750)
 	}
 	err := com.run()
@@ -323,23 +310,18 @@ func TestWritePair_SinkRenameFails(t *testing.T) {
 	noTempLitter(t, dir)
 }
 
-// TestWritePair_SrcRenameFails pins the other half: the sink committed but
-// the source rename failed, so the user has duplicates but no data loss,
-// and the error must say so and name the sink that already holds the
-// declarations. The beforeRename seam replaces the source file with a
-// directory under the locks, so the sink commits and only the source rename
-// fails (rename onto a directory is EISDIR).
+// The other half: the sink committed but the source rename failed, so the user
+// has duplicates but no data loss, and the error must name the sink that
+// already holds the declarations. The beforeRename seam replaces the source
+// with a directory so the sink commits and only the source rename fails (EISDIR).
 func TestWritePair_SrcRenameFails(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
 	srcSnap := snapshotted(t, s, "original")
-	k := filepath.Join(dir, "b.go") // sink
+	k := filepath.Join(dir, "b.go")
 
 	com := newMoveCommit(srcSnap, []byte("rendered"), fileSnapshot{path: k}, []byte("moved"))
 	com.beforeRename = func() {
-		// Replace the source file with a directory: the sink (renamed first)
-		// commits, then the src rename fails (cannot rename a file onto a dir).
-		// verify already read s's "original" pre-image, so this is post-verify.
 		_ = os.Remove(s)
 		_ = os.Mkdir(s, 0o750)
 	}
@@ -357,8 +339,8 @@ func TestWritePair_SrcRenameFails(t *testing.T) {
 	noTempLitter(t, dir)
 }
 
-// TestCommitConflict_NoTempLitter: a conflicting commit writes nothing —
-// including the temp files it staged before taking the locks.
+// A conflicting commit writes nothing — including the temp files it staged
+// before taking the locks.
 func TestCommitConflict_NoTempLitter(t *testing.T) {
 	dir := t.TempDir()
 	s := filepath.Join(dir, "a.go")
@@ -380,29 +362,21 @@ func TestCommitConflict_NoTempLitter(t *testing.T) {
 	}
 	noTempLitter(t, dir)
 
-	// Copy mode: source in verifyOnly, only sink locked.
 	if err := newCopyCommit(snap, fileSnapshot{path: k}, []byte("copied")).run(); !errors.Is(err, errConflict) {
 		t.Fatalf("copy: want errConflict, got %v", err)
 	}
 	noTempLitter(t, dir)
 }
 
-// TestStaging_MkdirAllFailureRollsBackCreatedDirs pins writeTempFile's
-// createdDir contract on the MkdirAll failure path: when MkdirAll creates
-// some ancestors and then fails (here: a leaf directory name over the
-// 255-byte filesystem limit, so a/ and a/b/ are created before the leaf
-// mkdir fails), the partially created tree must be rolled back, not leaked —
-// a package-less directory is a `go build ./...` hazard. Regresses the
-// `return "", "", err` that dropped createdDir, and the rollback walk
-// stopping at the first Remove failure (the rollback starts at a path deeper
-// than what MkdirAll actually created, so it must skip-and-climb).
+// When MkdirAll creates some ancestors (a/, a/b/) then fails on a leaf name
+// over the FS limit, the partially created tree must be rolled back, not
+// leaked — a package-less directory is a `go build ./...` hazard. The rollback
+// starts at a path deeper than MkdirAll created, so it must skip-and-climb.
 func TestStaging_MkdirAllFailureRollsBackCreatedDirs(t *testing.T) {
 	dir := t.TempDir()
 	leaf := strings.Repeat("d", 300) // over every mainstream FS name limit
 	sink := filepath.Join(dir, "a", "b", leaf, "x.go")
 
-	// Single-entry commit: staging (MkdirAll) fails before verify, so the entry
-	// needs only its write target; the createdDir rollback is what's under test.
 	err := commit{entries: []commitEntry{
 		{
 			label:         "sink",
@@ -422,15 +396,10 @@ func TestStaging_MkdirAllFailureRollsBackCreatedDirs(t *testing.T) {
 	}
 }
 
-// TestStagingVanishedDirClassifiesAsConflict pins the staging retry gate:
-// writeTempFile MkdirAlls the target directory immediately before creating
-// the temp, so fs.ErrNotExist from staging can only mean a concurrent run
-// removed the directory in between (its conflict rollback removing a
-// created-dir tree). That race is transient — a re-run re-stages and
-// re-creates the directory — so it must classify as errConflict for Run's
-// retry gate instead of a hard exit 1, or the fan-out-without-coordination
-// guarantee (ADR-0001) breaks on a race a bare re-run would absorb. Any
-// other staging failure stays non-retryable.
+// writeTempFile MkdirAlls the target dir immediately before creating the temp,
+// so fs.ErrNotExist from staging can only mean a concurrent run removed the dir
+// in between — a transient race a re-run absorbs, so it must classify as
+// errConflict (ADR-0001), not a hard exit 1. Other staging failures stay non-retryable.
 func TestStagingVanishedDirClassifiesAsConflict(t *testing.T) {
 	vanished := wrapStageErr("sink", &fs.PathError{Op: "open", Path: "sub/x.go.tmp1", Err: fs.ErrNotExist})
 	if !errors.Is(vanished, errConflict) {
@@ -447,10 +416,8 @@ func TestStagingVanishedDirClassifiesAsConflict(t *testing.T) {
 	}
 }
 
-// TestVerify_ReadErrorIsNotConflict pins verify's non-ENOENT branch: a
-// pre-image that cannot be re-read (here: permission denied) is an
-// operational error, not a retryable conflict — retrying cannot fix EACCES,
-// and masquerading would burn the retry budget hiding the real cause.
+// A pre-image that cannot be re-read (permission denied) is an operational
+// error, not a retryable conflict — retrying cannot fix EACCES.
 func TestVerify_ReadErrorIsNotConflict(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("chmod 0 does not block reads on windows")
@@ -478,10 +445,9 @@ func TestVerify_ReadErrorIsNotConflict(t *testing.T) {
 	}
 }
 
-// TestLockAllPartialAcquireRollback: when a later sidecar lock cannot be
-// acquired, the locks already taken must be released — otherwise an
-// aborted commit leaves the first file locked until process exit. The
-// second path's directory is read-only so its sidecar cannot be created.
+// When a later sidecar lock cannot be acquired, the locks already taken must
+// be released, or an aborted commit leaves the first file locked until process
+// exit. The second path's directory is read-only so its sidecar cannot be created.
 func TestLockAllPartialAcquireRollback(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("read-only directory bits do not block file creation on windows")
@@ -503,8 +469,8 @@ func TestLockAllPartialAcquireRollback(t *testing.T) {
 		t.Fatal("want lock error for read-only sidecar dir, got nil")
 	}
 
-	// a.go's lock must have been rolled back: a fresh acquire on it must
-	// not block (locks exclude between fds, so a leak blocks forever).
+	// A fresh acquire on a.go must not block: locks exclude between fds, so a
+	// leaked first lock would block forever.
 	acquired := make(chan struct{})
 	go func() {
 		release, err := acquireFileLock(a)
@@ -536,7 +502,6 @@ func TestCommitSingle_Clean(t *testing.T) {
 	}
 }
 
-// TestCommit_PreservesFileModes pins the commit atom's identity contract:
 // temp+rename must not replace a file's permission bits with os.CreateTemp's
 // 0600, and a new sink must get a regular 0644, not a private file.
 func TestCommit_PreservesFileModes(t *testing.T) {
@@ -560,7 +525,6 @@ func TestCommit_PreservesFileModes(t *testing.T) {
 		}
 	}
 
-	// A pre-existing sink keeps its own mode on rewrite.
 	c := filepath.Join(dir, "c.go")
 	writeFile(t, c, "package p\n\nfunc Existing() {}\n")
 	if err := os.Chmod(c, 0o600); err != nil {
@@ -578,9 +542,9 @@ func TestCommit_PreservesFileModes(t *testing.T) {
 	}
 }
 
-// TestCommit_NewDirGroupTraversable pins that directories created for a new
-// sink are usable: group read without group execute (the old 0o740) lets the
-// group list the directory but not stat or open anything inside it.
+// Directories created for a new sink must be traversable: group read without
+// group execute (the old 0o740) lets the group list the dir but not open
+// anything inside it.
 func TestCommit_NewDirGroupTraversable(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")
@@ -602,17 +566,14 @@ func TestCommit_NewDirGroupTraversable(t *testing.T) {
 	}
 }
 
-// TestCanonicalLockOrderCaseFolded pins the case-folding sort key: two
-// different case-spellings of the same path prefix must produce an identical
-// acquisition sequence so case-insensitive volumes (macOS APFS default)
-// cannot AB-BA deadlock. The test is pure (no FS access) — it proves the
-// sort logic regardless of whether the runtime FS is case-insensitive.
+// Two case-spellings of the same path prefix must produce an identical
+// acquisition sequence so case-insensitive volumes (macOS APFS) cannot AB-BA
+// deadlock. Pure (no FS access): proves the sort logic regardless of the volume.
 func TestCanonicalLockOrderCaseFolded(t *testing.T) {
 	dir := t.TempDir()
 
-	// snaps1 and snaps2 use opposite case for the b.go entry. On a
-	// case-insensitive FS these name the same file; with a byte-wise sort
-	// 'B' < 'a', so without folding they yield opposite sequences.
+	// On a case-insensitive FS B.go and b.go are one file; byte-wise 'B' < 'a',
+	// so without folding the two snaps sets yield opposite sequences.
 	bUpper := filepath.Join(dir, "B.go")
 	bLower := filepath.Join(dir, "b.go")
 	a := filepath.Join(dir, "a.go")
@@ -628,11 +589,9 @@ func TestCanonicalLockOrderCaseFolded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both sequences must have the same length.
 	if len(order1) != len(order2) {
 		t.Fatalf("different lengths: %v vs %v", order1, order2)
 	}
-	// The folded primary keys must agree in order (a-before-b in both).
 	for i := range order1 {
 		if !strings.EqualFold(order1[i], order2[i]) {
 			t.Errorf(
@@ -644,14 +603,10 @@ func TestCanonicalLockOrderCaseFolded(t *testing.T) {
 	}
 }
 
-// TestCheckInvariants_CaseAliasedNewTargets pins the load-bearing data-loss
-// backstop: two commit entries whose paths are case-aliased spellings of one
-// NOT-YET-EXISTING file (Box.go vs box.go in the same new dir) must be
-// rejected as a duplicate write. Before the pathFoldKey fix they compared
-// unequal byte-wise, both passed, and the second rename clobbered the first
-// inode at commit on a case-insensitive volume — silent data loss. The fold
-// is in the comparison key, so this asserts on the guard for aliased strings
-// directly and needs no case-insensitive filesystem.
+// Two entries whose paths are case-aliased spellings of one not-yet-existing
+// file (Box.go vs box.go) must be rejected as a duplicate write. Before the
+// pathFoldKey fix they compared unequal byte-wise, both passed, and the second
+// rename clobbered the first inode at commit — silent data loss.
 func TestCheckInvariants_CaseAliasedNewTargets(t *testing.T) {
 	dir := t.TempDir()
 	c := commit{entries: []commitEntry{
@@ -664,9 +619,8 @@ func TestCheckInvariants_CaseAliasedNewTargets(t *testing.T) {
 	}
 }
 
-// TestCheckInvariants_CaseAliasedVerifyOnlyOverlap pins the same fold on the
-// verify-only overlap check: a verify-only path that is a case-aliased
-// spelling of a written entry's path must be caught.
+// A verify-only path that is a case-aliased spelling of a written entry's path
+// must be caught.
 func TestCheckInvariants_CaseAliasedVerifyOnlyOverlap(t *testing.T) {
 	dir := t.TempDir()
 	c := commit{
@@ -687,9 +641,7 @@ func TestCheckInvariants_CaseAliasedVerifyOnlyOverlap(t *testing.T) {
 // but are neither byte-equal nor EqualFold-equal. With a third path that
 // sorts BETWEEN the two encodings ("caff.go": byte 'f' is > NFD's 'e' and <
 // NFC's 0xc3), a ToLower-only key sorts the pair in opposite orders across
-// two runs — the AB-BA deadlock ADR-0001 exists to prevent. The fold must
-// drive both spellings to the same position relative to caff.go. Pure (no FS
-// access): proves the sort logic regardless of the runtime volume.
+// two runs — the AB-BA deadlock ADR-0001 exists to prevent. Pure (no FS access).
 func TestCanonicalLockOrderNormalizationFolded(t *testing.T) {
 	dir := t.TempDir()
 	nfc := filepath.Join(dir, "café.go")  // café, é as one code point
@@ -707,8 +659,6 @@ func TestCanonicalLockOrderNormalizationFolded(t *testing.T) {
 	if len(order1) != len(order2) {
 		t.Fatalf("different lengths: %v vs %v", order1, order2)
 	}
-	// sameLogicalPath folds case AND normalization — the café entries name one
-	// file across the two spellings, so each position must agree.
 	sameLogicalPath := func(x, y string) bool {
 		return strings.EqualFold(norm.NFC.String(x), norm.NFC.String(y))
 	}
@@ -723,12 +673,9 @@ func TestCanonicalLockOrderNormalizationFolded(t *testing.T) {
 	}
 }
 
-// TestCheckInvariants_NormalizationAliasedNewTargets pins the duplicate-write
-// backstop against NFC/NFD aliases (the data-correctness sibling of the lock
-// hang): two commit entries whose paths are NFC vs NFD spellings of one
-// NOT-YET-EXISTING file must be rejected. A ToLower-only pathFoldKey compares
-// them unequal, both pass, and the second rename clobbers the first inode at
-// commit on a normalization-insensitive volume — silent data loss.
+// Two entries whose paths are NFC vs NFD spellings of one not-yet-existing
+// file must be rejected: a ToLower-only pathFoldKey compares them unequal,
+// both pass, and the second rename clobbers the first inode — silent data loss.
 func TestCheckInvariants_NormalizationAliasedNewTargets(t *testing.T) {
 	dir := t.TempDir()
 	c := commit{entries: []commitEntry{
@@ -741,10 +688,9 @@ func TestCheckInvariants_NormalizationAliasedNewTargets(t *testing.T) {
 	}
 }
 
-// TestSameFile_NormalizationAliasedNewSink pins the pre-stat fold for a
-// not-yet-existing sink: an NFC source and NFD sink spelling of one new file
-// must be reported as the same file, so the move is rejected before it would
-// clobber one inode. No inode exists yet, so identity rides on the fold key.
+// An NFC source and NFD sink spelling of one new file must be reported as the
+// same file, so the move is rejected before it clobbers one inode. No inode
+// exists yet, so identity rides on the fold key.
 func TestSameFile_NormalizationAliasedNewSink(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "new", "café.go")
@@ -758,13 +704,10 @@ func TestSameFile_NormalizationAliasedNewSink(t *testing.T) {
 	}
 }
 
-// TestLockAllCaseInsensitiveDedup pins the identity-dedup path on a
-// case-insensitive FS: lockAll given both "a.go" and "A.go" (same inode)
-// must complete without self-deadlocking. Skips if t.TempDir is case-sensitive.
+// On a case-insensitive FS, lockAll given both "a.go" and "A.go" (same inode)
+// must complete without self-deadlocking.
 func TestLockAllCaseInsensitiveDedup(t *testing.T) {
 	dir := t.TempDir()
-	// Probe whether the FS is case-insensitive by writing "probe.go" and
-	// stat-ing "PROBE.GO": SameFile iff case-insensitive.
 	probeA := filepath.Join(dir, "probe.go")
 	if err := os.WriteFile(probeA, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
@@ -776,17 +719,15 @@ func TestLockAllCaseInsensitiveDedup(t *testing.T) {
 	probeB := filepath.Join(dir, "PROBE.GO")
 	infoB, err := os.Stat(probeB)
 	if err != nil {
-		// ENOENT on a case-sensitive FS — skip.
 		t.Skipf("FS is case-sensitive (stat %q: %v) — case-insensitive volumes only", probeB, err)
 	}
 	if !os.SameFile(infoA, infoB) {
 		t.Skip("FS is case-sensitive — case-insensitive volumes only")
 	}
 
-	// All spellings name the same inode. lockAll must not self-deadlock.
-	// Three spellings, not two: with more aliases than acquired locks the
-	// dedup walk must index the held-lock list, not the sorted path list —
-	// a paths-indexed walk reads past the held list and panics here.
+	// Three spellings, not two: with more aliases than acquired locks the dedup
+	// walk must index the held-lock list, not the sorted path list — a
+	// paths-indexed walk reads past the held list and panics here.
 	p := filepath.Join(dir, "a.go")
 	pUpper := filepath.Join(dir, "A.go")
 	pUpper2 := filepath.Join(dir, "A.GO")

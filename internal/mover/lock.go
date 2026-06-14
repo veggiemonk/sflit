@@ -39,32 +39,65 @@ import (
 // acquire-side recheck closes is reopened. No-op outside tests.
 var testHookBetweenUnlinkAndFunlock = func() {}
 
-// lockPath returns the sidecar lockfile path for target:
-// dir/name.go -> dir/.name.go.sflit.lock.
+// lockPath maps dir/name.go -> dir/.name.go.sflit.lock.
 func lockPath(target string) string {
 	dir, base := filepath.Split(target)
 	return filepath.Join(dir, "."+base+".sflit.lock")
 }
 
+// openSidecar opens (creating if absent) the sidecar lockfile at path. Mode is
+// 0644 (not 0600) so a sidecar left behind by one user after a crash stays
+// openable and lockable by another (see the lock.go header).
+func openSidecar(path string) (*os.File, error) {
+	//nolint:gosec // sidecar must be openable by other users after a crash leaves it behind
+	return os.OpenFile(filepath.Clean(path), os.O_CREATE|os.O_RDONLY, 0o644)
+}
+
+type heldLock struct {
+	unlock func() error
+	info   fs.FileInfo
+	path   string
+}
+
+// sidecarAlreadyHeld reports whether target's sidecar lockfile is the same
+// inode as a lock already held — a case- or Unicode-normalization-aliased
+// spelling lockAll must skip to avoid self-deadlocking on a second fd against
+// one file. It stats the sidecar then closes WITHOUT funlocking — funlock
+// would unlink the shared sidecar out from under the held lock. An open or
+// stat failure reports "not held", so lockAll falls through to a real lock
+// attempt that surfaces the error.
+func sidecarAlreadyHeld(target string, held []heldLock) bool {
+	probe, err := openSidecar(lockPath(target))
+	if err != nil {
+		return false
+	}
+	info, err := probe.Stat()
+	_ = probe.Close() // never funlock — that would unlink the shared sidecar
+	if err != nil {
+		return false
+	}
+	for i := range held {
+		if os.SameFile(info, held[i].info) {
+			return true
+		}
+	}
+	return false
+}
+
 // acquireFileLock takes an exclusive advisory lock on target's sidecar
-// lockfile, blocking until it is available, and returns the func that
-// releases it. Locks exclude between file descriptors, not just between
-// processes.
+// lockfile, blocking until available. Locks exclude between file descriptors,
+// not just between processes.
 func acquireFileLock(target string) (release func() error, err error) {
 	release, _, err = acquireFileLockInfo(target)
 	return release, err
 }
 
-// acquireFileLockInfo is acquireFileLock plus the locked fd's FileInfo.
-// lockAll uses the FileInfo to detect case-aliased sidecars on
-// case-insensitive volumes: if two differently-spelled paths yield the
-// same sidecar inode (os.SameFile), the second lock is already held and
-// must be skipped to avoid self-deadlock.
+// acquireFileLockInfo is acquireFileLock plus the locked fd's FileInfo, which
+// lockAll uses to detect case-aliased sidecars (see sidecarAlreadyHeld).
 func acquireFileLockInfo(target string) (release func() error, info fs.FileInfo, err error) {
 	path := filepath.Clean(lockPath(target))
 	for {
-		//nolint:gosec // sidecar must be openable by other users after a crash leaves it behind
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDONLY, 0o644)
+		f, err := openSidecar(path)
 		if err != nil {
 			return nil, nil, err
 		}

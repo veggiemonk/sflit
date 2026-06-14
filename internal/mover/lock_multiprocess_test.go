@@ -1,9 +1,7 @@
-// lock_multiprocess_test.go — converts ADR-0001's two load-bearing lock
-// claims from asserted to tested. flock excludes per open-file-description,
-// so in-process goroutine tests cannot exercise either claim: release on
-// process death needs a process to die, and the e0ab1ed AB-BA deadlock
-// needs two processes with different working directories. Children are the
-// sflit-lockhold / sflit-lockstress commands registered in TestMain
+// lock_multiprocess_test.go — flock excludes per open-file-description, so
+// in-process goroutine tests cannot exercise release-on-process-death or the
+// cross-process AB-BA deadlock; both need real separate processes. Children
+// are the sflit-lockhold / sflit-lockstress commands registered in TestMain
 // (scripttest.Main puts them on PATH as copies of this test binary).
 
 package mover_test
@@ -22,9 +20,8 @@ import (
 	"time"
 )
 
-// startLockHold launches sflit-lockhold on target and returns once the
-// child reports LOCKED. The returned stdin pipe keeps the child holding the
-// lock until it is closed (graceful release) or the process is killed.
+// startLockHold launches sflit-lockhold on target and returns once the child
+// reports LOCKED. Closing the returned stdin releases the lock gracefully.
 func startLockHold(ctx context.Context, t *testing.T, target string) (*exec.Cmd, io.WriteCloser) {
 	t.Helper()
 	cmd := exec.CommandContext(ctx, "sflit-lockhold", target)
@@ -40,8 +37,6 @@ func startLockHold(ctx context.Context, t *testing.T, target string) (*exec.Cmd,
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start sflit-lockhold: %v", err)
 	}
-	// Blocks until the child holds the lock. If it never acquires, the
-	// context deadline kills the child and Scan returns false.
 	sc := bufio.NewScanner(stdout)
 	if !sc.Scan() || sc.Text() != "LOCKED" {
 		_ = cmd.Process.Kill()
@@ -51,13 +46,10 @@ func startLockHold(ctx context.Context, t *testing.T, target string) (*exec.Cmd,
 	return cmd, stdin
 }
 
-// TestLockReleasedOnProcessDeath pins the claim that made flock win over
-// O_EXCL lockfiles in ADR-0001: the kernel releases the lock when the
-// holding process dies, so a crash leaves no stale lock and the next
-// process acquires without any manual cleanup. A child is SIGKILLed while
-// holding the lock — no userspace release runs — and a second child must
-// then acquire within the deadline, with the dead holder's sidecar file
-// still sitting on disk.
+// The kernel releases the flock when the holding process dies, so a crash
+// leaves no stale lock. A child is SIGKILLed while holding the lock (no
+// userspace release runs) and a second child must still acquire, with the
+// dead holder's sidecar file still on disk.
 func TestLockReleasedOnProcessDeath(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -67,22 +59,15 @@ func TestLockReleasedOnProcessDeath(t *testing.T) {
 	holder, holderStdin := startLockHold(ctx, t, target)
 	defer holderStdin.Close() //nolint:errcheck // child is killed below
 
-	// SIGKILL while the lock is held: the child gets no chance to release
-	// or unlink anything.
 	if err := holder.Process.Kill(); err != nil {
 		t.Fatalf("kill holder: %v", err)
 	}
-	_ = holder.Wait() // reap; exits non-zero by signal
+	_ = holder.Wait()
 
-	// The dead holder's sidecar is still on disk — whatever the second
-	// acquirer achieves, it is not thanks to userspace cleanup.
 	if _, err := os.Stat(sidecar); err != nil {
 		t.Fatalf("stale sidecar should remain after SIGKILL: stat err = %v", err)
 	}
 
-	// The kernel released the flock with the dead process's fd table, so a
-	// fresh process must acquire. If the lock were stale, this blocks until
-	// the context deadline and fails.
 	second, secondStdin := startLockHold(ctx, t, target)
 	if err := secondStdin.Close(); err != nil {
 		t.Fatalf("close second stdin: %v", err)
@@ -91,8 +76,6 @@ func TestLockReleasedOnProcessDeath(t *testing.T) {
 		t.Fatalf("second holder release: %v", err)
 	}
 
-	// And the release path still works post-recovery: on unix the sidecar
-	// is unlinked again (windows keeps it by design, ADR-0001 Amendment 1).
 	_, err := os.Stat(sidecar)
 	if runtime.GOOS == "windows" {
 		if err != nil {
@@ -103,14 +86,10 @@ func TestLockReleasedOnProcessDeath(t *testing.T) {
 	}
 }
 
-// TestLockNoCrossProcessDeadlock regresses the e0ab1ed AB-BA deadlock:
-// lock-acquisition order must agree across processes regardless of how
-// each spelled the paths. Two children loop the real commit.lockAll over
-// the same two files, each from its own working directory with
-// cwd-relative spellings whose *raw* sort orders are opposite — only
-// canonicalization before sorting keeps the acquisition order shared. If
-// ordering regresses, the children deadlock holding one lock each and the
-// context deadline fails the test.
+// AB-BA deadlock regression: two children loop commit.lockAll over the same
+// two files, each from its own working dir with cwd-relative spellings whose
+// raw sort orders are opposite. Only canonicalization before sorting keeps
+// acquisition order shared; if it regresses, the children deadlock.
 func TestLockNoCrossProcessDeadlock(t *testing.T) {
 	work := t.TempDir()
 	adir := filepath.Join(work, "a")

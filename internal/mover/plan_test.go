@@ -224,10 +224,9 @@ func TestSelectByKeys(t *testing.T) {
 	}
 }
 
-// genericKeysSrc exercises the type-parameter forms: a generic type, a method
-// on a generic receiver, a multi-parameter generic type/method, and a generic
-// function. declKeys emits the BASE form for all of these (no brackets), so a
-// hand-written key that carries the brackets must canonicalize to the same base.
+// genericKeysSrc exercises the type-parameter forms. declKeys emits the BASE
+// form (no brackets), so a hand-written key carrying brackets must
+// canonicalize to the same base.
 const genericKeysSrc = `package p
 
 type Box[T any] struct{ v T }
@@ -244,9 +243,8 @@ func (p Pair[K, V]) Key() K { return p.k }
 func Make[T any]() T { var z T; return z }
 `
 
-// TestSelectByKeys_Generics pins that keys spelled WITH type-parameter brackets
-// canonicalize to the declKeys base form, so a generic decl that plainly exists
-// is selected rather than falsely reported "unknown key".
+// Keys spelled WITH type-parameter brackets must canonicalize to the declKeys
+// base form, so a generic decl that exists is selected, not "unknown key".
 func TestSelectByKeys_Generics(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -254,17 +252,14 @@ func TestSelectByKeys_Generics(t *testing.T) {
 		keys    []string
 		want    []string
 	}{
-		// Bracketed forms (the bug): must select the same as the base form.
 		{name: "generic method brackets", keys: []string{"Box[T].Get"}, want: []string{"Box.Get"}},
 		{name: "generic type brackets", keys: []string{"type Box[T]"}, want: []string{"type Box"}},
 		{name: "multi-param method brackets", keys: []string{"Pair[K,V].Key"}, want: []string{"Pair.Key"}},
 		{name: "multi-param type brackets", keys: []string{"type Pair[K, V]"}, want: []string{"type Pair"}},
 		{name: "generic func brackets", keys: []string{"Make[T]"}, want: []string{"Make"}},
-		// Base forms (analyze round-trip) still resolve.
 		{name: "generic method base", keys: []string{"Box.Get"}, want: []string{"Box.Get"}},
 		{name: "generic type base", keys: []string{"type Box"}, want: []string{"type Box"}},
 		{name: "generic func base", keys: []string{"Make"}, want: []string{"Make"}},
-		// A genuinely absent decl is still a sharp unknown-key error.
 		{name: "unknown generic method", keys: []string{"Box[T].Nope"}, wantErr: `unknown key "Box[T].Nope"`},
 	}
 	for _, tc := range tests {
@@ -293,8 +288,8 @@ func TestSelectByKeys_Generics(t *testing.T) {
 	}
 }
 
-// TestSelectByKeys_IotaGuard pins that the keys path reuses the same
-// move-blocking guard as regex: narrowing an iota const block is rejected.
+// The keys path reuses the same move-blocking guard as regex: narrowing an
+// iota const block is rejected.
 func TestSelectByKeys_IotaGuard(t *testing.T) {
 	src := `package p
 

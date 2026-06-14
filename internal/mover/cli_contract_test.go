@@ -54,9 +54,6 @@ func TestRunCLI_UsageErrorsExit2(t *testing.T) {
 	}
 }
 
-// TestRunCLI_PlanMode pins the -plan dispatch's exit-code contract: a flag
-// conflict and a malformed plan are usage errors (exit 2), a missing plan file
-// is an operation error (exit 1), and a well-formed plan succeeds (exit 0).
 func TestRunCLI_PlanMode(t *testing.T) {
 	dir := t.TempDir()
 	writeFileForCLITest(t, filepath.Join(dir, "big.go"), "package p\n\nfunc FilterA() {}\n\nfunc Other() {}\n")
@@ -255,10 +252,8 @@ func TestHelpListsAllVersionFlags(t *testing.T) {
 	}
 }
 
-// TestRunCLI_StrayArgsRejected pins that arguments after the first
-// positional are not silently dropped: Go's flag package stops parsing at
-// the first non-flag argument, so a stray arg used to swallow a trailing
-// -move and turn the requested move into a copy with exit 0.
+// Go's flag package stops parsing at the first non-flag argument, so a stray
+// arg used to swallow a trailing -move and turn the move into a copy, exit 0.
 func TestRunCLI_StrayArgsRejected(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")

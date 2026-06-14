@@ -6,11 +6,6 @@ import (
 	"testing"
 )
 
-// TestGlossary_NoForbiddenPhrasing pins UBIQUITOUS_LANGUAGE.md's usage
-// rules onto the user-facing surfaces: copy and move are the only
-// operation verbs (never "split X into Y"), and a partially selected
-// grouped block is narrowed, never "partially split". A new rejection
-// message reintroducing the forbidden phrasing fails here.
 func TestGlossary_NoForbiddenPhrasing(t *testing.T) {
 	forbidden := []string{
 		"cannot split",

@@ -1,0 +1,5 @@
+{
+  "error": "no declarations matched in big.go for -regex \"^NoMatch\"",
+  "kind": "no_match",
+  "attempts": 1
+}

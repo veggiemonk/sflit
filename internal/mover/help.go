@@ -50,8 +50,11 @@ Blocked splits (copy and move alike):
     a corresponding explicit value.
   - Generated files are rejected, as source or as existing sink: generated
     files should be changed at the generator source.
-  - Files with build constraints can only move into sinks with identical
-    build constraints.
+  - Build constraints must match. A new sink inherits the source's explicit
+    //go:build lines (so splitting a constrained file just works); an existing
+    sink must already carry identical lines. Filename-implied constraints
+    (_GOOS/_GOARCH/_test suffixes) must match on both filenames — the sink
+    cannot be renamed — so foo_linux.go into bar.go is rejected either way.
   - Files using cgo import "C" are rejected, as source or as existing
     sink: import "C" and its preamble are file-sensitive.
   - Dot imports are rejected in both source and sink: they obscure
@@ -182,6 +185,20 @@ Exit codes:
      build-constraint mismatch, generated/cgo/dot-import file, parse error,
      no matches, write error, conflict retries exhausted)
   2  Flag/usage error (invalid flags or missing required arguments)
+
+JSON failures:
+  With -json, a failed run prints a structured error object to stdout
+  (instead of only a stderr line) so a JSON consumer gets a parseable
+  failure: {"error": <message>, "kind": <kind>, "attempts": <n>}. The
+  exit code is unchanged. "kind" is one of:
+    usage     invalid invocation or plan shape (exit 2)
+    no_match  the selection matched no declarations (exit 1)
+    conflict  a concurrent write changed a file, -retries exhausted (exit 1)
+    failed    any other operation error (collision, blocked split,
+              build-constraint mismatch, parse/render/I/O error) (exit 1)
+  "attempts" is the pipeline attempt count (0 if the run never started).
+  Malformed command-line arguments rejected before the run starts (unknown
+  flags, stray positionals) still report on stderr.
 `, defaultRetries, defaultRetries)
 
 func printHelp(w io.Writer) {

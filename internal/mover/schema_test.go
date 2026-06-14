@@ -10,7 +10,6 @@ import (
 	"testing"
 )
 
-// schemaMap unmarshals the tool schema for structural assertions.
 func schemaMap(t *testing.T) map[string]any {
 	t.Helper()
 	var m map[string]any
@@ -20,10 +19,8 @@ func schemaMap(t *testing.T) map[string]any {
 	return m
 }
 
-// TestToolSchema_PropertiesMatchFlagSet pins the schema to the real flag
-// set in both directions: a flag added without documenting it in the schema
-// (how -debug went missing) fails, and so does a documented parameter with
-// no backing flag.
+// Both directions: a flag added without documenting it in the schema (how
+// -debug went missing) fails, and so does a documented parameter with no flag.
 func TestToolSchema_PropertiesMatchFlagSet(t *testing.T) {
 	var cfg Config
 	var jsonOutput, debug bool
@@ -47,9 +44,6 @@ func TestToolSchema_PropertiesMatchFlagSet(t *testing.T) {
 	}
 }
 
-// TestToolSchema_DefaultsMatchFlagSet pins every schema-declared default to
-// the flag set's DefValue, so a default changed in one place (e.g.
-// defaultRetries) cannot silently diverge from the documented contract.
 func TestToolSchema_DefaultsMatchFlagSet(t *testing.T) {
 	var cfg Config
 	var jsonOutput, debug bool
@@ -78,8 +72,6 @@ func TestToolSchema_DefaultsMatchFlagSet(t *testing.T) {
 	}
 }
 
-// TestToolSchema_ExitCodesMatchRunCLI pins the documented exit codes to the
-// three RunCLI actually returns: 0 success, 1 operation error, 2 usage.
 func TestToolSchema_ExitCodesMatchRunCLI(t *testing.T) {
 	codes, ok := schemaMap(t)["exit_codes"].(map[string]any)
 	if !ok {

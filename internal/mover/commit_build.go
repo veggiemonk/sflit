@@ -1,42 +1,59 @@
-// commit_build.go — owns the single-shot commit constructors (move/copy);
-// the batch sibling newPlanCommit lives in planrun.go.
+// commit_build.go — owns the one commit constructor: newSplitCommit pins the
+// entry ordering, the copy-mode verify-only source, and the rename-error
+// breadcrumbs for every split, single-shot (N=1) and batch (N) alike.
 
 package mover
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
-// newMoveCommit builds the move-mode commit: both source and sink are locked,
-// verified, and written. Each file goes to a temp in its own directory,
-// fsynced; then, under the locks and only if every snapshot still verifies,
-// both are renamed into place. Sink is renamed first so that if the source
-// rename fails the user has duplicates but no data loss; the src entry's
-// rename error names the committed sink for manual recovery.
-func newMoveCommit(srcSnap fileSnapshot, srcBytes []byte, sinkSnap fileSnapshot, sinkBytes []byte) commit {
-	sinkPath := sinkSnap.path
-	return commit{entries: []commitEntry{
-		{label: "sink", snap: sinkSnap, data: sinkBytes, wrapRenameErr: func(err error) error {
-			return fmt.Errorf("rename sink: %w", err)
-		}},
-		{label: "src", snap: srcSnap, data: srcBytes, wrapRenameErr: func(err error) error {
-			return fmt.Errorf("rename src (sink already committed at %s): %w", sinkPath, err)
-		}},
-	}}
-}
-
-// newCopyCommit builds the copy-mode commit: only the sink is locked and
-// written. The source pre-image goes to verifyOnly and is verified lock-free
-// — the lock guards the write window only, and copy never writes the source,
-// so no source sidecar is created or opened.
-func newCopyCommit(srcSnap, sinkSnap fileSnapshot, sinkBytes []byte) commit {
-	return commit{
-		entries: []commitEntry{
-			{
-				label:         "sink",
-				snap:          sinkSnap,
-				data:          sinkBytes,
-				wrapRenameErr: func(err error) error { return err },
+// newSplitCommit builds the N+1-file commit for one split (N=1 and N alike).
+//
+// Sinks are written first, then — on move — the rewritten source last: a
+// failure after the sinks renamed leaves duplicates but never data loss. On
+// copy the source is verify-only (lock-free, never written; ADR-0001
+// Amendment 2). Entry labels are the role, not the path, so the breadcrumbs
+// that append the path do not double it up.
+func newSplitCommit(move bool, src renderedFile, sinks []renderedFile) commit {
+	entries := make([]commitEntry, 0, len(sinks)+1)
+	sinkPaths := make([]string, len(sinks))
+	for i := range sinks {
+		path := sinks[i].snap.path
+		sinkPaths[i] = path
+		first := i == 0
+		entries = append(entries, commitEntry{
+			label: "sink",
+			snap:  sinks[i].snap,
+			data:  sinks[i].bytes,
+			wrapRenameErr: func(err error) error {
+				if first {
+					return fmt.Errorf("rename sink %s: %w", path, err)
+				}
+				return fmt.Errorf(
+					"rename sink %s (earlier sinks may already be committed): %w",
+					path,
+					err,
+				)
 			},
-		},
-		verifyOnly: []fileSnapshot{srcSnap},
+		})
 	}
+	if !move {
+		return commit{entries: entries, verifyOnly: []fileSnapshot{src.snap}}
+	}
+	noun := "sink"
+	if len(sinks) > 1 {
+		noun = "sinks"
+	}
+	committed := strings.Join(sinkPaths, ", ")
+	entries = append(entries, commitEntry{
+		label: "src",
+		snap:  src.snap,
+		data:  src.bytes,
+		wrapRenameErr: func(err error) error {
+			return fmt.Errorf("rename src (%s already committed at %s): %w", noun, committed, err)
+		},
+	})
+	return commit{entries: entries}
 }

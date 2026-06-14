@@ -66,10 +66,8 @@ func TestConfigValidate(t *testing.T) {
 	}
 }
 
-// TestDefaultRetriesCoversFanOut pins the default retry bound to ADR-0001's
-// own context: an orchestrator fanning out N concurrent movers on one
-// source needs ~N attempts for the unluckiest run, and the ADR's cited
-// experiment used 11 sinks. The default must cover that without -retries.
+// ADR-0001's fan-out needs ~N attempts for N concurrent movers on one source;
+// the default must cover its cited 11-sink experiment without a -retries flag.
 func TestDefaultRetriesCoversFanOut(t *testing.T) {
 	if defaultRetries < 11 {
 		t.Fatalf(

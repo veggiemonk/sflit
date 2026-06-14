@@ -8,7 +8,6 @@ import (
 	"regexp"
 )
 
-// Config holds the parameters for a single mover run.
 type Config struct {
 	Logger *slog.Logger
 
@@ -38,7 +37,6 @@ type Config struct {
 // that with headroom, and each attempt costs milliseconds.
 const defaultRetries = 16
 
-// retries returns the effective conflict-retry bound.
 func (c Config) retries() int {
 	if c.Retries <= 0 {
 		return defaultRetries
@@ -46,7 +44,6 @@ func (c Config) retries() int {
 	return c.Retries
 }
 
-// logger returns the configured logger, or a no-op discard logger.
 func (c Config) logger() *slog.Logger {
 	if c.Logger != nil {
 		return c.Logger
@@ -54,7 +51,6 @@ func (c Config) logger() *slog.Logger {
 	return slog.New(nopHandler{})
 }
 
-// nopHandler is a slog.Handler that discards all records.
 type nopHandler struct{}
 
 func (nopHandler) Enabled(context.Context, slog.Level) bool  { return false }
@@ -76,8 +72,6 @@ func usageError(err error) error {
 	return UsageError{Err: err}
 }
 
-// Validate checks that the Config is well-formed and returns an error describing
-// the first problem found, or nil if the config is valid.
 func (c Config) Validate() error {
 	if c.Source == "" {
 		return usageError(errors.New("missing -source flag"))

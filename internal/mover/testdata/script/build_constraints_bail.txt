@@ -1,4 +1,5 @@
-# Build-constrained source declarations cannot be moved into an unconstrained sink.
+# Build-constrained source declarations cannot be moved into an unconstrained
+# EXISTING sink.
 # Expect: non-zero exit, stderr identifies build constraint mismatch, files unchanged.
 cp a.go a_before.go
 cp b.go b_before.go
@@ -17,9 +18,22 @@ stderr 'cannot move declarations into sink with different build constraints'
 cmp unconstrained.go unconstrained_before.go
 cmp sub/constrained_sink.go constrained_sink_before.go
 
-# Matching build constraints are allowed.
-exec sflit -source linux.go -sink sub/linux_extra.go -regex '^Foo'
-cmp sub/linux_extra.go expected_linux_extra.go
+# Matching build constraints into an existing sink are allowed.
+exec sflit -source src.go -sink sub/extra.go -regex '^Foo'
+cmp sub/extra.go expected_extra.go
+
+# A NEW sink inherits the source's explicit //go:build lines instead of being
+# rejected: splitting a build-constrained file "just works".
+exec sflit -source src.go -sink sub/newsink.go -regex '^Foo' -move
+cmp sub/newsink.go expected_newsink.go
+
+# Filename-implied constraints (_GOOS/_GOARCH/_test suffixes) must match: the
+# sink cannot be renamed, so moving from foo_linux.go into bar.go is rejected
+# even with no //go:build line anywhere.
+cp foo_linux.go foo_linux_before.go
+! exec sflit -source foo_linux.go -sink sub/bar.go -regex '^Ping' -move
+stderr 'filename-implied build constraints'
+cmp foo_linux.go foo_linux_before.go
 
 -- a.go --
 //go:build linux
@@ -43,21 +57,21 @@ func Baz() {}
 package p
 
 func Qux() {}
--- linux.go --
+-- src.go --
 //go:build linux
 // +build linux
 
 package p
 
 func Foo() {}
--- sub/linux_extra.go --
+-- sub/extra.go --
 //go:build linux
 // +build linux
 
 package p
 
 func Bar() {}
--- expected_linux_extra.go --
+-- expected_extra.go --
 //go:build linux
 // +build linux
 
@@ -66,3 +80,14 @@ package p
 func Bar() {}
 
 func Foo() {}
+-- expected_newsink.go --
+//go:build linux
+// +build linux
+
+package p
+
+func Foo() {}
+-- foo_linux.go --
+package p
+
+func Ping() {}

@@ -1,11 +1,5 @@
-// imports.go — owns the one import-binding predicate shared by collision
-// validation (validate.go), import carrying (render.go), and the read-only
-// structural map (analyze.go). It answers a single question per import: what
-// local name does it bind, and was that name written explicitly? Aliased
-// imports bind their alias; unaliased ones bind a name that — with no type
-// information at parse level — must be *guessed* from the path
-// (implicitImportName). Keeping the guess in one place keeps validation,
-// carrying, and analysis from drifting apart.
+// imports.go — owns the import-binding predicate (what local name an import binds, explicitly or guessed).
+
 package mover
 
 import (
@@ -17,22 +11,15 @@ import (
 	"unicode"
 )
 
-// importBinding is the effective local binding of one import in a file. name
-// is the alias if one was written, otherwise implicitImportName(path). explicit
-// records whether the alias was written, which lets carryNamedImports carry
-// only the explicit ones (goimports re-derives the rest from identifiers) while
-// validation reasons over the full set.
 type importBinding struct {
 	name     string
 	path     string
 	explicit bool
 }
 
-// importBindings returns the effective local binding of every non-blank,
-// non-dot import in f (those two bind no ordinary package name). It is the
-// single named-imports/implicit-name predicate the package shares; an import
-// path that fails to unquote — impossible for a successfully parsed file — is
-// skipped rather than erroring, so every caller stays error-free.
+// importBindings returns the local binding of every non-blank, non-dot import
+// in f. An import path that fails to unquote — impossible for a successfully
+// parsed file — is skipped rather than erroring, so callers stay error-free.
 func importBindings(f *ast.File) []importBinding {
 	bindings := make([]importBinding, 0, len(f.Imports))
 	for _, imp := range f.Imports {
@@ -58,9 +45,6 @@ func importBindings(f *ast.File) []importBinding {
 	return bindings
 }
 
-// describeImport renders one binding for an error message, distinguishing a
-// written alias from a guessed implicit name so the reader knows which import
-// to disambiguate.
 func describeImport(b importBinding) string {
 	if b.explicit {
 		return fmt.Sprintf("imports %q as %s", b.path, b.name)

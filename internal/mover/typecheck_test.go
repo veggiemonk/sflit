@@ -15,11 +15,8 @@ import (
 )
 
 // TypeCheckFiles parses the given .go files as one package and runs the
-// go/types checker over the set. It is the compile oracle for split output:
-// SemEqual proves no declaration was lost or corrupted, the type check
-// proves the surviving files still form a valid package (imports resolved,
-// no duplicate or stranded identifiers). Exported so the external
-// testscript package can expose it as the `gotypecheck` script command.
+// go/types checker over the set. Exported so the external testscript package
+// can expose it as the `gotypecheck` script command.
 func TypeCheckFiles(paths ...string) error {
 	if len(paths) == 0 {
 		return errors.New("typecheck: no Go files")
