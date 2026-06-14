@@ -17,7 +17,7 @@ type keyMode struct {
 	skipBlank bool
 }
 
-// selectorKeyMode is the published -plan/-analyze selector vocabulary and
+// selectorKeyMode is the published plan/analyze selector vocabulary and
 // golden contract: prefixed names, blank "_" kept.
 var selectorKeyMode = keyMode{prefix: true, skipBlank: false}
 
@@ -141,13 +141,24 @@ func validateEntries(src *ast.File, srcPath string, move bool, entries []splitEn
 	return validateStrandedRefs(src, srcPath, move, entries, attrib)
 }
 
-// validateRenderOp validates one built op through validateEntries (N=1). Used
-// by unit tests that assert one op's invariants in isolation.
+// validateRenderOp validates one built op through validateEntries (N=1).
 func validateRenderOp(op renderOp) error {
 	return validateEntries(
 		op.SrcFile, op.SrcPath, op.Move,
 		[]splitEntry{{op: op, extracted: op.extracted}},
 		rawEntryErr,
+	)
+}
+
+// errSameDirCopy is the same-directory copy rejection (exit 1, kind "failed"):
+// the source keeps the declarations, so the package would gain duplicate names
+// and stop compiling. One message used by the live pipeline and the single-shot
+// dry-run preview (runDryRun), so the two paths can't drift.
+func errSameDirCopy(srcPath, sinkPath string) error {
+	return fmt.Errorf(
+		"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use the move command, or copy into a different directory",
+		srcPath,
+		sinkPath,
 	)
 }
 
@@ -184,11 +195,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 		return err
 	}
 	if !op.Move && same {
-		return fmt.Errorf(
-			"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use -move to move them, or copy into a different directory",
-			op.SrcPath,
-			op.SinkPath,
-		)
+		return errSameDirCopy(op.SrcPath, op.SinkPath)
 	}
 	type fileRole struct {
 		file *ast.File

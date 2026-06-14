@@ -16,13 +16,6 @@ Entry format:
 
 ---
 
-## `analyze` package (directory) mode
-
-- **Kind:** deferred improvement (single-file mode shipped 2026-06-13).
-- **Context:** ADR-0003 specifies `-analyze <target>` accepts a `.go` file **or** a directory/package; the per-line file prefix (`<file>, <sig> …`) already generalises both modes. Shipped this session: single-file mode only (`internal/mover/analyze.go`, `cycles.go`). A directory target currently returns a usage error ("package (directory) mode is not yet implemented"). Help and `--tool-schema` document the single-file scope.
-- **Why deferred:** single-file was the worked example and the lower-risk win; the handoff sanctioned single-file-first. Package mode has real design forks that deserve care, not slipping in: (1) **cross-file `refs:`** — the current resolver is `ast.Object`-based and file-local (parser resolves idents only within their own file), so package-mode cohesion edges between files would be **missed**; package mode needs a package-wide name set (the ADR's literal "match against the package-level name set" approach) instead of / in addition to the Obj walk. (2) **which files** — `_test.go` inclusion, multiple package names in one dir (`foo` vs `foo_test`, or a stray `package main`), parse-error tolerance. (3) **per-file build constraints** — the ADR's `build  probeLinux @1100` example is package-shaped (a decl is constrained via *its file*); single-file mode reports the file-level constraint once, package mode must attribute constraints per originating file/decl. (4) **header summary differs** (ADR §Consequences "two output modes to keep coherent") and large packages produce large maps (ADR revisit trigger: a scope/filter by file/receiver/exported-ness). (5) **`nodeID` uniqueness** — the cycle graph (`buildCyclesJSON`/`cyclesSection`) keys on `nodeID`, unique within one file but not across a package; package mode must guard two decls sharing a `nodeID` or it will misattribute cycle members (the shared `collectDeclFacts` walk carries `nodeID` first-class but does not yet enforce uniqueness).
-- **Acceptance:** `-analyze ./pkg` parses the package's files, renders one map with the file prefix load-bearing, resolves `refs:` package-wide, attributes build constraints per file, the header summary covers the package, help/schema/CHANGELOG document package mode, and golden + testscript coverage exists (a before/after-split diff stays a cheap correctness check).
-
 ## Wire CHANGELOG.md into the release workflow
 
 - **Kind:** deferred improvement (decided).
@@ -77,3 +70,10 @@ Entry format:
 - **Context:** three small items from the review artifact (`~/.claude/projects/-Users-julien-perso-sflit/d4f94d76-fb73-494f-b478-8a5d428d50f7/tool-results/bvz4m2ki0.txt`): (a) use `slog.DiscardHandler` / `slices.Equal` where hand-rolled equivalents remain (verify they still exist before acting); (b) the "dropping ratchet" was flagged as redundant with renovate digest pinning — likely a **reject-and-record**, not a fix.
 - **Why deferred:** cosmetic / decision-only.
 - **Acceptance:** each micro-cleanup either applied or confirmed already done; the ratchet either removed or its retention recorded here with the renovate-overlap reasoning.
+
+## Rare 10-minute hang in `internal/mover` tests via `x/tools/gocommand`
+
+- **Kind:** deferred improvement (test flakiness, LOW — could not reproduce cleanly).
+- **Context:** during a 25× `go test -race -shuffle=on ./internal/mover/` loop, one run hung until the 10m test timeout. The goroutine dump pinned `golang.org/x/tools/internal/gocommand.runCmdContext` blocked in `io.Copy` reading an external `go` subprocess's output — i.e. a `go` invocation spawned by goimports/`x/tools` during the render/imports path stalled. Seen once in ~14+ otherwise-green race+shuffle runs, while two other heavy test loops were running concurrently (one later killed, leaving an orphaned `mover.test` binary), so it is likely resource-contention/subprocess-reaping under load rather than a logic bug. Distinct from the `testHookBetweenUnlinkAndFunlock` race fixed 2026-06-15.
+- **Why deferred:** not reproducible in isolation; no evidence it's caused by project code (the stall is inside `x/tools` spawning `go`). Logging so it isn't silently dropped.
+- **Acceptance:** either a reliable repro is found and the offending render/imports invocation is bounded (context timeout / serialized), or enough clean high-count race+shuffle runs accumulate to call it environmental and this entry is deleted.

@@ -1,8 +1,8 @@
-# Arguments after the first positional are rejected, not silently dropped:
-# Go flag parsing stops at the first non-flag argument, so a stray arg
-# would otherwise swallow the trailing -move and perform a copy.
-! exec sflit -source a.go -sink b.go -regex '^Filter' stray.go -move
-stderr 'unexpected argument'
+# Positional arguments are rejected, not silently dropped: Go flag parsing
+# stops at the first non-flag argument, so a stray arg would otherwise swallow
+# the flags after it.
+! exec sflit move -source a.go -sink b.go -regex '^Filter' stray.go
+stderr 'positional argument'
 ! exists b.go
 grep 'func FilterA' a.go
 

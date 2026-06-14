@@ -112,7 +112,7 @@ func TestRun_SameDirCopyBail(t *testing.T) {
 	if err == nil {
 		t.Fatal("want same-directory copy err, got nil")
 	}
-	for _, want := range []string{"cannot copy within the same directory", "-move"} {
+	for _, want := range []string{"cannot copy within the same directory", "move command"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error %q missing %q", err, want)
 		}

@@ -1,7 +1,7 @@
 # Sink file does not exist beforehand; tool creates it (and its directory)
 # with matching package. Copy targets another directory; same-directory
 # splits use -move.
-exec sflit -source a.go -sink sub/b.go -regex '^Foo'
+exec sflit copy -source a.go -sink sub/b.go -regex '^Foo'
 exists sub/b.go
 cmp sub/b.go expected_b.go
 

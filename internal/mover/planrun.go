@@ -1,4 +1,4 @@
-// planrun.go — owns the batch (-plan) entry points and plan-specific
+// planrun.go — owns the batch (plan command) entry points and plan-specific
 // validation: runPlan / runPlanDryRun lower a Plan to []splitInput and route
 // through the shared runSplit pipeline (split.go); the validatePlan* helpers
 // enforce the path-level guarantees a plan adds over single-shot. Single-shot
@@ -12,8 +12,6 @@ import (
 	"log/slog"
 )
 
-// splitEntry is one resolved split, the per-entry unit both single-shot (N=1)
-// and batch (N) resolution produce.
 type splitEntry struct {
 	op        renderOp
 	extracted []extraction
@@ -21,8 +19,6 @@ type splitEntry struct {
 	sinkSnap  fileSnapshot
 }
 
-// validatePlanPreFlight runs the plan-level static checks shared between runPlan
-// and runPlanDryRun and invariant across retries.
 func validatePlanPreFlight(plan Plan) error {
 	if err := plan.validate(); err != nil {
 		return err
@@ -51,9 +47,6 @@ func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) 
 	return out.planResult(), err
 }
 
-// runPlanDryRun validates, resolves, and renders a plan exactly as runPlan
-// would, but skips the commit — nothing is written. Returns a populated
-// PlanResult (Attempts=1).
 func runPlanDryRun(plan Plan, log *slog.Logger) (PlanResult, error) {
 	if log == nil {
 		log = slog.New(nopHandler{})
@@ -69,7 +62,6 @@ func runPlanDryRun(plan Plan, log *slog.Logger) (PlanResult, error) {
 	return out.planResult(), nil
 }
 
-// planInputs lowers a plan's N entries to the []splitInput runSplit consumes.
 func planInputs(plan Plan) []splitInput {
 	inputs := make([]splitInput, len(plan.Splits))
 	for i := range plan.Splits {
@@ -153,8 +145,6 @@ func validatePlanSinks(plan Plan) error {
 	return nil
 }
 
-// validatePlanKeysDisjoint enforces selection disjointness (ADR-0002 step 3):
-// no declaration is selected by two entries. Usage error, exit 2.
 func validatePlanKeysDisjoint(entries []splitEntry) error {
 	owner := make(map[string]int)
 	for i := range entries {

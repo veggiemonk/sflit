@@ -1,6 +1,6 @@
 # Move only methods of a receiver whose names match the regex.
 # The type declaration itself is NOT moved.
-exec sflit -source big.go -sink filters.go -receiver MyStruct -regex '^Filter' -move
+exec sflit move -source big.go -sink filters.go -receiver MyStruct -regex '^Filter'
 cmp filters.go expected_filters.go
 cmp big.go expected_big.go
 

@@ -1,6 +1,6 @@
 # The keys selector consumes declKeys exactly as analyze emits them:
 # a method (T.Bar), a type (type T), and a func (Helper) into one sink.
-exec sflit -plan plan.json
+exec sflit plan plan.json
 cmp out.go expected_out.go
 cmp big.go expected_big.go
 exec gotypecheck big.go out.go

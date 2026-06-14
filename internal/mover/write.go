@@ -71,8 +71,8 @@ func (c commit) lockAll() (release func(), err error) {
 	}
 	held := make([]heldLock, 0, len(paths))
 	release = func() {
-		for i := len(held) - 1; i >= 0; i-- {
-			_ = held[i].unlock()
+		for _, h := range slices.Backward(held) {
+			_ = h.unlock()
 		}
 	}
 	for i, p := range paths {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -20,21 +19,31 @@ func TestRunCLI_UsageErrorsExit2(t *testing.T) {
 	}{
 		{
 			name: "missing source",
-			args: []string{"-sink", "b.go", "-regex", "Foo"},
+			args: []string{"move", "-sink", "b.go", "-regex", "Foo"},
 			want: "missing -source flag",
 		},
-		{name: "missing sink", args: []string{"-source", "a.go", "-regex", "Foo"}, want: "missing -sink flag"},
+		{
+			name: "missing sink",
+			args: []string{"move", "-source", "a.go", "-regex", "Foo"},
+			want: "missing -sink flag",
+		},
 		{
 			name: "missing selection",
-			args: []string{"-source", "a.go", "-sink", "b.go"},
+			args: []string{"move", "-source", "a.go", "-sink", "b.go"},
 			want: "at least one of -regex or -receiver is required",
 		},
 		{
 			name: "invalid regex",
-			args: []string{"-source", "a.go", "-sink", "b.go", "-regex", "("},
+			args: []string{"move", "-source", "a.go", "-sink", "b.go", "-regex", "("},
 			want: "invalid -regex",
 		},
-		{name: "unknown flag", args: []string{"-nonsense"}, want: "flag provided but not defined"},
+		{
+			name: "unknown flag",
+			args: []string{"move", "-nonsense"},
+			want: "flag provided but not defined",
+		},
+		{name: "unknown command", args: []string{"frobnicate"}, want: "unknown command"},
+		{name: "no command", args: []string{}, want: "Commands:"},
 	}
 
 	for _, tt := range tests {
@@ -69,21 +78,21 @@ func TestRunCLI_PlanMode(t *testing.T) {
 		want  int
 	}{
 		{
-			name:  "flag conflict",
-			args:  []string{"-plan", "plan.json", "-move"},
+			name:  "rejects move flag",
+			args:  []string{"plan", "plan.json", "-move"},
 			want:  2,
-			errOn: "cannot be combined with -move",
+			errOn: "flag provided but not defined",
 		},
-		{name: "malformed stdin", args: []string{"-plan", "-"}, stdin: "{not json", want: 2},
+		{name: "malformed stdin", args: []string{"plan", "-"}, stdin: "{not json", want: 2},
 		{
 			name:  "unknown field",
-			args:  []string{"-plan", "-"},
+			args:  []string{"plan", "-"},
 			stdin: `{"source":"big.go","nope":1,"splits":[]}`,
 			want:  2,
 			errOn: "unknown field",
 		},
-		{name: "missing plan file", args: []string{"-plan", "absent.json"}, want: 1},
-		{name: "ok", args: []string{"-plan", "plan.json", "-json"}, want: 0},
+		{name: "missing plan file", args: []string{"plan", "absent.json"}, want: 1},
+		{name: "ok", args: []string{"plan", "plan.json", "-json"}, want: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -102,28 +111,39 @@ func TestRunCLI_PlanMode(t *testing.T) {
 	}
 }
 
-func TestRunCLI_VersionFlags(t *testing.T) {
-	for _, args := range [][]string{{"-v"}, {"-version"}, {"--version"}} {
-		t.Run(args[0], func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			got := RunCLI(args, nil, &stdout, &stderr)
-			if got != 0 {
-				t.Fatalf("exit code = %d, want 0; stderr:\n%s", got, stderr.String())
-			}
-			want := fmt.Sprintln(version.Get())
-			if stdout.String() != want {
-				t.Fatalf("stdout = %q, want %q", stdout.String(), want)
-			}
-			if stderr.Len() != 0 {
-				t.Fatalf("stderr = %q, want empty", stderr.String())
-			}
-		})
+func TestRunCLI_VersionCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	got := RunCLI([]string{"version"}, nil, &stdout, &stderr)
+	if got != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", got, stderr.String())
+	}
+	want := fmt.Sprintln(version.Get())
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+func TestRunCLI_VersionJSON(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	got := RunCLI([]string{"version", "-json"}, nil, &stdout, &stderr)
+	if got != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", got, stderr.String())
+	}
+	want := fmt.Sprintln(version.Get().AsJSON())
+	if stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 	}
 }
 
 func TestRunCLI_RuntimeErrorsExit1(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	got := RunCLI([]string{"-source", "missing.go", "-sink", "b.go", "-regex", "Foo"}, nil, &stdout, &stderr)
+	got := RunCLI(
+		[]string{"move", "-source", "missing.go", "-sink", "b.go", "-regex", "Foo"},
+		nil, &stdout, &stderr,
+	)
 	if got != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr:\n%s", got, stderr.String())
 	}
@@ -142,7 +162,7 @@ func TestRunCLI_NoMatchIncludesSourceAndSelection(t *testing.T) {
 	writeFileForCLITest(t, source, "package p\nfunc Foo(){}\n")
 
 	var stdout, stderr bytes.Buffer
-	got := RunCLI([]string{"-source", source, "-sink", sink, "-regex", "Nope"}, nil, &stdout, &stderr)
+	got := RunCLI([]string{"move", "-source", source, "-sink", sink, "-regex", "Nope"}, nil, &stdout, &stderr)
 	if got != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr:\n%s", got, stderr.String())
 	}
@@ -160,7 +180,7 @@ func TestRunCLI_PackageMismatchIncludesPathsAndPackages(t *testing.T) {
 	writeFileForCLITest(t, sink, "package q\nfunc Bar(){}\n")
 
 	var stdout, stderr bytes.Buffer
-	got := RunCLI([]string{"-source", source, "-sink", sink, "-regex", "Foo"}, nil, &stdout, &stderr)
+	got := RunCLI([]string{"move", "-source", source, "-sink", sink, "-regex", "Foo"}, nil, &stdout, &stderr)
 	if got != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr:\n%s", got, stderr.String())
 	}
@@ -178,7 +198,7 @@ func TestRunCLI_CollisionIncludesSinkAndName(t *testing.T) {
 	writeFileForCLITest(t, sink, "package p\nfunc Foo(){}\n")
 
 	var stdout, stderr bytes.Buffer
-	got := RunCLI([]string{"-source", source, "-sink", sink, "-regex", "Foo", "-move"}, nil, &stdout, &stderr)
+	got := RunCLI([]string{"move", "-source", source, "-sink", sink, "-regex", "Foo"}, nil, &stdout, &stderr)
 	if got != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr:\n%s", got, stderr.String())
 	}
@@ -194,7 +214,7 @@ func TestRunCLI_IdempotentMoveSecondRunNoMatch(t *testing.T) {
 	sink := dir + "/b.go"
 	writeFileForCLITest(t, source, "package p\nfunc Foo(){}\nfunc Bar(){}\n")
 
-	args := []string{"-source", source, "-sink", sink, "-regex", "Foo", "-move"}
+	args := []string{"move", "-source", source, "-sink", sink, "-regex", "Foo"}
 	var stdout, stderr bytes.Buffer
 	got := RunCLI(args, nil, &stdout, &stderr)
 	if got != 0 {
@@ -222,11 +242,11 @@ func TestRunCLI_SameDirCopyRejectedExit1(t *testing.T) {
 	writeFileForCLITest(t, source, "package p\nfunc Foo(){}\n")
 
 	var stdout, stderr bytes.Buffer
-	got := RunCLI([]string{"-source", source, "-sink", sink, "-regex", "Foo"}, nil, &stdout, &stderr)
+	got := RunCLI([]string{"copy", "-source", source, "-sink", sink, "-regex", "Foo"}, nil, &stdout, &stderr)
 	if got != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr:\n%s", got, stderr.String())
 	}
-	for _, want := range []string{"cannot copy within the same directory", source, sink, "-move"} {
+	for _, want := range []string{"cannot copy within the same directory", source, sink, "move command"} {
 		if !strings.Contains(stderr.String(), want) {
 			t.Fatalf("stderr = %q, want substring %q", stderr.String(), want)
 		}
@@ -243,17 +263,8 @@ func writeFileForCLITest(t *testing.T, path, content string) {
 	}
 }
 
-func TestHelpListsAllVersionFlags(t *testing.T) {
-	for _, want := range []string{"-v", "-version", "--version"} {
-		re := regexp.MustCompile(`(^|[\s,;()])` + regexp.QuoteMeta(want) + `($|[\s,;()])`)
-		if !re.MatchString(helpText) {
-			t.Fatalf("helpText missing distinct token %q", want)
-		}
-	}
-}
-
 // Go's flag package stops parsing at the first non-flag argument, so a stray
-// arg used to swallow a trailing -move and turn the move into a copy, exit 0.
+// arg used to swallow a trailing flag silently. move rejects positionals.
 func TestRunCLI_StrayArgsRejected(t *testing.T) {
 	dir := t.TempDir()
 	a := filepath.Join(dir, "a.go")
@@ -261,13 +272,13 @@ func TestRunCLI_StrayArgsRejected(t *testing.T) {
 	writeFileForCLITest(t, a, "package p\n\nfunc FilterA() {}\n\nfunc Other() {}\n")
 	var stdout, stderr bytes.Buffer
 	got := RunCLI(
-		[]string{"-source", a, "-sink", b, "-regex", "^Filter", "stray.go", "-move"},
+		[]string{"move", "-source", a, "-sink", b, "-regex", "^Filter", "stray.go"},
 		nil, &stdout, &stderr,
 	)
 	if got != 2 {
 		t.Fatalf("exit code = %d, want 2; stderr:\n%s", got, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "unexpected argument") {
+	if !strings.Contains(stderr.String(), "positional argument") {
 		t.Fatalf("stderr = %q, want unexpected-arguments error", stderr.String())
 	}
 	if _, err := os.Stat(b); !os.IsNotExist(err) {

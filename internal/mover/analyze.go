@@ -12,35 +12,13 @@ import (
 	"strings"
 )
 
-// analyzeArg recognises the -analyze invocation in args[0]. Done before flag
-// parsing because the equals form would otherwise reach the move-mode flag set
-// as an undefined flag and dump the wrong help.
-func analyzeArg(args []string) (eqTarget string, rest []string, ok bool) {
-	if len(args) == 0 {
-		return "", nil, false
-	}
-	if t, found := strings.CutPrefix(args[0], "-analyze="); found {
-		return t, args[1:], true
-	}
-	if t, found := strings.CutPrefix(args[0], "--analyze="); found {
-		return t, args[1:], true
-	}
-	if args[0] == "-analyze" || args[0] == "--analyze" {
-		return "", args[1:], true
-	}
-	return "", nil, false
-}
-
 func analyzeTarget(target string) (string, error) {
 	info, err := os.Stat(filepath.Clean(target))
 	if err != nil {
 		return "", fmt.Errorf("analyze %s: %w", target, err)
 	}
 	if info.IsDir() {
-		return "", usageError(fmt.Errorf(
-			"analyze %s: package (directory) mode is not yet implemented; pass a single .go file",
-			target,
-		))
+		return analyzePkg(target)
 	}
 	return analyzeFile(target)
 }
@@ -59,6 +37,7 @@ type declFact struct {
 	name      string
 	recvType  string
 	sig       string
+	file      string
 	uses      []string
 	refs      []string
 	iotaGroup []string
@@ -86,6 +65,12 @@ type fileFacts struct {
 	topLevel     map[any]bool
 	methodSet    map[string]map[string]bool
 	importLocals map[string]bool
+	// pkgNames is the package-wide top-level name set, set only in package
+	// (directory) mode. nil in single-file mode, where cross-file edges do not
+	// exist and ast.Object resolution alone is precise. When set, refsOf
+	// resolves an unresolved (Obj==nil) ident by name against it to recover
+	// cross-file cohesion edges the per-file parser cannot (ADR-0003).
+	pkgNames map[string]bool
 }
 
 func collectFacts(file *ast.File) fileFacts {
@@ -141,7 +126,8 @@ func refsOf(node ast.Node, c refCtx) []string {
 		seen[id] = true
 		out = append(out, id)
 	}
-	ast.Inspect(node, func(n ast.Node) bool {
+	var visit func(n ast.Node) bool
+	visit = func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
 			if c.recvVar != "" {
@@ -151,16 +137,33 @@ func refsOf(node ast.Node, c refCtx) []string {
 					}
 				}
 			}
+			// A selector's Sel is a field/method name, never a package-level
+			// bare reference — only its base (X) can be one. Recurse into X
+			// alone and skip Sel, so package-mode name-matching never mistakes a
+			// struct field or method selector for a top-level decl.
+			ast.Inspect(x.X, visit)
+			return false
 		case *ast.Ident:
 			if c.skip[x] {
 				return false
 			}
-			if x.Obj != nil && c.facts.topLevel[x.Obj.Decl] {
-				add(x.Obj.Name)
+			if x.Obj != nil {
+				if c.facts.topLevel[x.Obj.Decl] {
+					add(x.Obj.Name)
+				}
+				return true
+			}
+			// Obj==nil: unresolved within this file. In package mode pkgNames is
+			// non-nil and may name a top-level decl in a sibling file (the
+			// cross-file cohesion edge the per-file parser cannot resolve). In
+			// single-file mode pkgNames is nil, so this is a no-op.
+			if c.facts.pkgNames[x.Name] {
+				add(x.Name)
 			}
 		}
 		return true
-	})
+	}
+	ast.Inspect(node, visit)
 	return out
 }
 
@@ -184,8 +187,10 @@ func usesOf(node ast.Node, importLocals map[string]bool) []string {
 }
 
 // collectDeclFacts is the single declaration walk both renderers share, so the
-// two outputs cannot drift in their facts (ADR-0003 Amendment 1).
-func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) declFacts {
+// two outputs cannot drift in their facts (ADR-0003 Amendment 1). fileName is
+// stamped on every fact (the source-file basename), load-bearing in package
+// mode and the per-line prefix in single-file mode.
+func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts, fileName string) declFacts {
 	var decls []declFact
 	var recvOrder []string
 	methodsByRecv := make(map[string][]string)
@@ -223,6 +228,7 @@ func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) decl
 				name:     x.Name.Name,
 				recvType: recvType,
 				sig:      funcSignature(fset, x),
+				file:     fileName,
 				startLn:  fset.Position(x.Pos()).Line,
 				endLn:    fset.Position(x.End()).Line,
 				uses:     usesOf(x, facts.importLocals),
@@ -255,6 +261,7 @@ func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) decl
 						kind:    "type",
 						name:    nodeID,
 						sig:     typeSignature(fset, ss),
+						file:    fileName,
 						startLn: fset.Position(ss.Pos()).Line,
 						endLn:   fset.Position(ss.End()).Line,
 						uses:    usesOf(ss, facts.importLocals),
@@ -291,6 +298,7 @@ func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) decl
 							kind:      kind,
 							name:      n.Name,
 							sig:       valueSignature(fset, x.Tok, n.Name, ss.Type),
+							file:      fileName,
 							startLn:   start,
 							endLn:     end,
 							uses:      specUses,
@@ -309,17 +317,17 @@ func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) decl
 
 func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string {
 	facts := collectFacts(file)
-	df := collectDeclFacts(fset, file, facts)
+	df := collectDeclFacts(fset, file, facts, fileName)
 
 	var b strings.Builder
 	sections := []string{
 		header(fileName, file, fset, df.decls),
-		declarationsSection(fileName, df.decls),
+		declarationsSection(df.decls, false),
 	}
 	if s := receiversSection(df.recvOrder, df.methodsByRecv); s != "" {
 		sections = append(sections, s)
 	}
-	if s := constraintsSection(collectConstraints(fset, file)); s != "" {
+	if s := constraintsSection(collectConstraints(fset, file, "")); s != "" {
 		sections = append(sections, s)
 	}
 	if s := cyclesSection(df.decls); s != "" {
@@ -343,24 +351,35 @@ func header(fileName string, file *ast.File, fset *token.FileSet, lines []declFa
 		fileName, file.Name.Name, nLines, total, exported, total-exported)
 }
 
-func declarationsSection(fileName string, lines []declFact) string {
+func declarationsSection(lines []declFact, subsections bool) string {
 	var b strings.Builder
-	b.WriteString("## Declarations\n")
+	b.WriteString("## Declarations")
+	if !subsections {
+		b.WriteString("\n")
+	}
+	curFile := ""
 	for i := range lines {
 		l := &lines[i]
+		if subsections && l.file != curFile {
+			curFile = l.file
+			fmt.Fprintf(&b, "\n\n### %s\n", curFile)
+		}
 		b.WriteString("\n")
-		b.WriteString(fileName)
+		b.WriteString(l.file)
 		b.WriteString(", ")
 		b.WriteString(l.sig)
 		fmt.Fprintf(&b, "  @%d,%d", l.startLn, l.endLn)
 		if len(l.uses) > 0 {
-			b.WriteString("  uses:" + strings.Join(l.uses, ","))
+			b.WriteString("  uses:")
+			b.WriteString(strings.Join(l.uses, ","))
 		}
 		if len(l.refs) > 0 {
-			b.WriteString("  refs:" + strings.Join(l.refs, ","))
+			b.WriteString("  refs:")
+			b.WriteString(strings.Join(l.refs, ","))
 		}
 		if len(l.iotaGroup) > 0 {
-			b.WriteString("  iota-group:" + strings.Join(l.iotaGroup, ","))
+			b.WriteString("  iota-group:")
+			b.WriteString(strings.Join(l.iotaGroup, ","))
 		}
 	}
 	return b.String()
@@ -386,26 +405,33 @@ func receiversSection(recvOrder []string, methodsByRecv map[string][]string) str
 }
 
 func constraintsSection(cs []analyzeConstraint) string {
+	loc := func(c *analyzeConstraint) string {
+		if c.File == "" {
+			return ""
+		}
+		return c.File + " "
+	}
 	var entries []string
 	for i := range cs {
 		c := &cs[i]
 		switch c.Kind {
 		case "iota":
 			entries = append(entries, fmt.Sprintf(
-				"iota   %s @%d,%d  splitting the const block changes iota values",
-				strings.Join(c.Names, ","), c.Start, c.End,
+				"iota   %s%s @%d,%d  splitting the const block changes iota values",
+				loc(c), strings.Join(c.Names, ","), c.Start, c.End,
 			))
 		case "init":
 			// "init   init" is kind column + decl name, not a dupe word.
 			entries = append(entries, fmt.Sprintf(
-				"init   init @%d,%d  runs in file+source order; moving reorders package init", //nolint:dupword
+				"init   %sinit @%d,%d  runs in file+source order; moving reorders package init", //nolint:dupword
+				loc(c),
 				c.Start,
 				c.End,
 			))
 		case "build":
 			entries = append(entries, fmt.Sprintf(
-				"build  %s @%d  whole file carries this constraint; any sink must carry it too",
-				c.Text, c.Start,
+				"build  %s%s @%d  whole file carries this constraint; any sink must carry it too",
+				loc(c), c.Text, c.Start,
 			))
 		}
 	}
@@ -429,7 +455,8 @@ func cyclesSection(lines []declFact) string {
 	var b strings.Builder
 	b.WriteString("## Cycles (cannot be separated)\n")
 	for _, comp := range comps {
-		b.WriteString("\n" + strings.Join(comp, " ↔ "))
+		b.WriteString("\n")
+		b.WriteString(strings.Join(comp, " ↔ "))
 	}
 	return b.String()
 }
@@ -439,18 +466,28 @@ func funcSignature(fset *token.FileSet, fn *ast.FuncDecl) string {
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
 		// Render the receiver type itself — e.g. Repo[T] — not the bare base,
 		// otherwise T is undeclared in the params.
-		b.WriteString("method (" + receiverString(fset, fn.Recv.List[0].Type) + ") " + fn.Name.Name)
+		b.WriteString("method (")
+		b.WriteString(receiverString(fset, fn.Recv.List[0].Type))
+		b.WriteString(") ")
+		b.WriteString(fn.Name.Name)
 	} else {
-		b.WriteString("func " + fn.Name.Name + typeParamsString(fset, fn.Type.TypeParams))
+		b.WriteString("func ")
+		b.WriteString(fn.Name.Name)
+		b.WriteString(typeParamsString(fset, fn.Type.TypeParams))
 	}
-	b.WriteString("(" + strings.Join(fieldTypes(fset, fn.Type.Params), ", ") + ")")
+	b.WriteString("(")
+	b.WriteString(strings.Join(fieldTypes(fset, fn.Type.Params), ", "))
+	b.WriteString(")")
 	results := fieldTypes(fset, fn.Type.Results)
 	switch len(results) {
 	case 0:
 	case 1:
-		b.WriteString(" " + results[0])
+		b.WriteString(" ")
+		b.WriteString(results[0])
 	default:
-		b.WriteString(" (" + strings.Join(results, ", ") + ")")
+		b.WriteString(" (")
+		b.WriteString(strings.Join(results, ", "))
+		b.WriteString(")")
 	}
 	return b.String()
 }

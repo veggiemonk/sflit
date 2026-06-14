@@ -1,6 +1,6 @@
-# -analyze <file> -json emits the structural map as machine-readable JSON so
-# tooling can build a -plan without hand-transcribing declKeys. Read-only.
-exec sflit -analyze app.go -json
+# analyze <file> -json emits the structural map as machine-readable JSON so
+# tooling can build a plan without hand-transcribing declKeys. Read-only.
+exec sflit analyze app.go -json
 stdout '"package": "demo"'
 stdout '"key": "type App"'
 stdout '"key": "App.Update"'
@@ -17,27 +17,36 @@ stdout '"cycles"'
 # analyze -json never writes: the source is byte-identical afterward.
 cmp app.go app.go.orig
 
-# --json is accepted as well, and so is the -analyze=file equals form.
-exec sflit -analyze=app.go --json
+# --json (double dash) is accepted as well.
+exec sflit analyze app.go --json
 stdout '"package": "demo"'
 
 # A bad trailing token (not -json) is a usage error (exit 2).
-! exec sflit -analyze app.go -bogus
-stderr 'usage: sflit -analyze <file.go> \[-json\]'
+! exec sflit analyze app.go -bogus
+stderr 'not defined'
 
 # -json may also precede the target (flag-before-positional ordering).
-exec sflit -analyze -json app.go
+exec sflit analyze -json app.go
 stdout '"package": "demo"'
 
 # -json with the target omitted is a usage error (exit 2), not a "no such
 # file -json" operation error — the flag must not be swallowed as the target.
-! exec sflit -analyze -json
-stderr 'usage: sflit -analyze <file.go> \[-json\]'
+! exec sflit analyze -json
+stderr 'usage: sflit analyze <file'
 
-# A directory with -json is still the not-yet-implemented usage error.
+# A directory with -json is package (directory) mode: top-level "file" is the
+# target, each declaration carries its own source-file basename.
 mkdir sub
-! exec sflit -analyze sub -json
-stderr 'package \(directory\) mode is not yet implemented'
+cp app.go sub/app.go
+exec sflit analyze sub -json
+stdout '"package": "demo"'
+stdout '"file": "sub"'
+stdout '"file": "app.go"'
+
+# An empty directory (no non-test .go files) is a usage error (exit 2).
+mkdir empty
+! exec sflit analyze empty -json
+stderr 'no non-test \.go files'
 
 -- app.go --
 package demo

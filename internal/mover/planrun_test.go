@@ -135,8 +135,7 @@ func helper() int { return 1 }
 	if err == nil || !strings.Contains(err.Error(), "helper") {
 		t.Fatalf("want stranded error naming helper, got %v", err)
 	}
-	var ue UsageError
-	if errors.As(err, &ue) {
+	if _, ok := errors.AsType[UsageError](err); ok {
 		t.Errorf("stranded ref should be operation error (exit 1), got usage error")
 	}
 }
@@ -458,7 +457,7 @@ func TestValidatePlanMoveForSameDir_MoveAllowed(t *testing.T) {
 func TestValidatePlanMoveForSameDir_CrossDirCopyAllowed(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
-	sink := filepath.Join(dir, "other", "small.go") // different directory
+	sink := filepath.Join(dir, "other", "small.go")
 	plan := Plan{
 		Source: src,
 		Move:   false,

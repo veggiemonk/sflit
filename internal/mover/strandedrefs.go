@@ -193,9 +193,6 @@ func (pd planDest) crossDirRefs(node ast.Node, homeDir string) []string {
 	return out
 }
 
-// destOf resolves the destination directory of the top-level declaration id
-// refers to. isTop is false when id does not resolve to a top-level
-// declaration of the source file.
 func (pd planDest) destOf(id *ast.Ident) (dir string, isTop bool) {
 	decl := id.Obj.Decl
 	if vs, ok := decl.(*ast.ValueSpec); ok {
@@ -233,9 +230,6 @@ func fieldNameKeys(n ast.Node) map[*ast.Ident]bool {
 	return skip
 }
 
-// markFieldNameKeys records lit's field-name keys into skip, recursing into
-// nil-typed (elided) nested literals with the key/element type inherited from
-// typ.
 func markFieldNameKeys(lit *ast.CompositeLit, typ ast.Expr, skip map[*ast.Ident]bool) {
 	var keyType, elemType ast.Expr
 	structLike := false

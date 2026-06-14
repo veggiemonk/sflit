@@ -1,8 +1,8 @@
 # Back-to-back moves on the same source: the second invocation parses the
 # result of the first (fresh hashes, no conflict) and both succeed. Every
 # declaration ends up in exactly one file (ADR-0001 sequential case).
-exec sflit -source big.go -regex '^Filter' -sink filter.go -move
-exec sflit -source big.go -regex '^Render' -sink render.go -move
+exec sflit move -source big.go -regex '^Filter' -sink filter.go
+exec sflit move -source big.go -regex '^Render' -sink render.go
 cmp big.go expected_big.go
 cmp filter.go expected_filter.go
 cmp render.go expected_render.go

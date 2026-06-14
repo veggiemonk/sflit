@@ -30,11 +30,6 @@ type Config struct {
 	Move bool
 }
 
-// defaultRetries is the retry bound applied when Config.Retries is zero or
-// negative. Under N-way contention on one source the unluckiest run needs
-// up to ~N attempts (every conflict implies another run committed), and
-// ADR-0001's own fan-out experiment used 11 concurrent movers — 16 covers
-// that with headroom, and each attempt costs milliseconds.
 const defaultRetries = 16
 
 func (c Config) retries() int {

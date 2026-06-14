@@ -158,7 +158,6 @@ func (m MyStruct) Foo() {}
 			t.Fatalf("unexpected %q in %v", g, got)
 		}
 	}
-	// Selection is read-only: Helper must still exist in the source file.Decls.
 	var helperFound bool
 	for _, d := range f.Decls {
 		if gd, ok := d.(*ast.GenDecl); ok {

@@ -71,7 +71,7 @@ func TestGoldenJSONMove(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := RunCLI(
-		[]string{"-source", "big.go", "-sink", "filter.go", "-regex", "^Filter", "-move", "-json"},
+		[]string{"move", "-source", "big.go", "-sink", "filter.go", "-regex", "^Filter", "-json"},
 		nil,
 		&stdout,
 		&stderr,
@@ -93,7 +93,7 @@ func TestGoldenJSONError(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := RunCLI(
-		[]string{"-source", "big.go", "-sink", "filter.go", "-regex", "^NoMatch", "-json"},
+		[]string{"move", "-source", "big.go", "-sink", "filter.go", "-regex", "^NoMatch", "-json"},
 		nil,
 		&stdout,
 		&stderr,

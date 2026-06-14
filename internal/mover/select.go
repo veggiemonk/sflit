@@ -69,9 +69,6 @@ func selectDecls(file *ast.File, cfg Config) ([]match, error) {
 	return out, nil
 }
 
-// rejectInitSplit applies in both copy and move mode: moving init may change
-// package initialization order, and copying duplicates it — Go allows
-// multiple init funcs, so the package compiles but runs init twice.
 func rejectInitSplit(fn *ast.FuncDecl) error {
 	if fn.Recv == nil && fn.Name != nil && fn.Name.Name == "init" {
 		return errors.New(
@@ -135,9 +132,6 @@ func selectTypeSpecs(gd *ast.GenDecl, cfg Config, re *regexp.Regexp) []match {
 }
 
 func selectValueSpecs(gd *ast.GenDecl, re *regexp.Regexp) ([]match, error) {
-	// The guards below apply in both copy and move mode: they protect the
-	// sink's validity (a partially copied implicit spec renders as invalid
-	// Go) and package semantics, not just the source.
 	if isIotaConstBlock(gd) {
 		if err := rejectPartialIotaConstSplit(gd, re); err != nil {
 			return nil, err
@@ -269,9 +263,6 @@ func valueSpecPartiallyMatched(vs *ast.ValueSpec, re *regexp.Regexp) bool {
 	return count > 0 && count < len(vs.Names)
 }
 
-// isIotaConstBlock reports true for a const block whose value expressions
-// reference iota: subsequent specs may implicitly inherit the iota chain, so
-// narrowing is rejected; callers must select the whole block or refactor.
 func isIotaConstBlock(gd *ast.GenDecl) bool {
 	if gd.Tok != token.CONST || len(gd.Specs) == 0 {
 		return false

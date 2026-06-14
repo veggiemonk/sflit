@@ -510,7 +510,7 @@ func TestValidate_SameDirCopyRejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("want same-directory copy err, got nil")
 	}
-	for _, want := range []string{"cannot copy within the same directory", "-move"} {
+	for _, want := range []string{"cannot copy within the same directory", "move command"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error %q missing %q", err, want)
 		}
@@ -736,8 +736,6 @@ func TestValidate_ImportImplicit_SinkDeclVsSourceUnaliasedImport(t *testing.T) {
 	}
 }
 
-// TestImplicitImportName pins the goimports-style heuristic used to guess an
-// unaliased import's local binding.
 func TestImplicitImportName(t *testing.T) {
 	cases := []struct {
 		path, want string

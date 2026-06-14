@@ -1,5 +1,5 @@
 # Trailing comment after all-moved tail travels with last moved decl.
-exec sflit -source a.go -sink b.go -receiver App -move
+exec sflit move -source a.go -sink b.go -receiver App
 cmp a.go expected_src.go
 cmp b.go expected_sink.go
 

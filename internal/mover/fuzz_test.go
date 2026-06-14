@@ -58,8 +58,6 @@ func FuzzSplit(f *testing.F) {
 			t.Fatal(err)
 		}
 
-		// Only programs that compile before the split can have a meaningful
-		// "still compiles after" invariant.
 		if err := fuzzTypeCheck(srcPath); err != nil {
 			return
 		}

@@ -150,8 +150,6 @@ func TestLockAllDuplicatePaths(t *testing.T) {
 	}
 }
 
-// snapshotted writes a file and returns its pre-image snapshot, as if it had
-// just been parsed.
 func snapshotted(t *testing.T, path, content string) fileSnapshot {
 	t.Helper()
 	if err := os.WriteFile(filepath.Clean(path), []byte(content), 0o600); err != nil {
@@ -269,8 +267,6 @@ func TestCommitSingle_VerifiesSourceSnapshot(t *testing.T) {
 	}
 }
 
-// noTempLitter asserts no temp file survived in dir: every failure path in
-// the commit atom must clean up, or aborted runs accumulate *.tmp* files.
 func noTempLitter(t *testing.T, dir string) {
 	t.Helper()
 	litter, err := filepath.Glob(filepath.Join(dir, "*.tmp*"))
@@ -470,19 +466,21 @@ func TestLockAllPartialAcquireRollback(t *testing.T) {
 	}
 
 	// A fresh acquire on a.go must not block: locks exclude between fds, so a
-	// leaked first lock would block forever.
-	acquired := make(chan struct{})
+	// leaked first lock would block forever. Wait for the goroutine to fully
+	// finish (acquire + release) before returning: a goroutine outliving the
+	// test races the next test's writes to the package-global lock test hook.
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		release, err := acquireFileLock(a)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		close(acquired)
 		_ = release()
 	}()
 	select {
-	case <-acquired:
+	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("first lock leaked: partial acquire was not rolled back")
 	}

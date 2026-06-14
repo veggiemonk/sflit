@@ -1,6 +1,6 @@
 # Batch plan: one source, two sinks, applied as one atomic move commit.
 # a.go gets FilterA (regex), b.go gets FilterB (keys); Other stays in big.go.
-exec sflit -plan plan.json
+exec sflit plan plan.json
 cmp a.go expected_a.go
 cmp b.go expected_b.go
 cmp big.go expected_big.go

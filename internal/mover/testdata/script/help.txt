@@ -1,19 +1,36 @@
-# No args shows help and exits 2.
+# No args shows the command list on stderr and exits 2.
 ! exec sflit
 stderr 'moves Go declarations between files'
 stderr 'Usage:'
-stderr 'Selection rules:'
-stderr 'Examples:'
+stderr 'Commands:'
+stderr 'move'
+stderr 'analyze'
 stderr 'Exit codes:'
 
-# -h shows help and exits 0.
+# -h shows help on stdout and exits 0.
 exec sflit -h
-stderr 'moves Go declarations between files'
+stdout 'moves Go declarations between files'
+stdout 'Commands:'
 
-# --help shows help and exits 0.
+# --help shows help on stdout and exits 0.
 exec sflit --help
-stderr 'moves Go declarations between files'
+stdout 'moves Go declarations between files'
 
-# help subcommand shows help and exits 0.
+# help subcommand shows help on stdout and exits 0.
 exec sflit help
-stderr 'moves Go declarations between files'
+stdout 'moves Go declarations between files'
+
+# An unknown command shows the command list on stderr and exits 2.
+! exec sflit frobnicate
+stderr 'unknown command'
+stderr 'Commands:'
+
+# Per-command help: sflit move -h lists the move flags (exit 0).
+exec sflit move -h
+stderr '-source'
+stderr '-receiver'
+stderr 'Selection rules:'
+
+# Per-command help: sflit plan -h describes the plan format (exit 0).
+exec sflit plan -h
+stderr 'Plan format'

@@ -70,8 +70,6 @@ func writeTempFile(finalPath string, data []byte) (tmp, createdDir string, err e
 	return f.Name(), createdDir, nil
 }
 
-// firstMissingAncestor returns the deepest path whose parent exists but which
-// does not exist itself, or "" if dir already exists.
 func firstMissingAncestor(dir string) string {
 	if _, err := os.Stat(dir); err == nil {
 		return ""

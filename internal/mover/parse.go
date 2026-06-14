@@ -49,11 +49,6 @@ func newFileSnapshot(path string, data []byte) fileSnapshot {
 	return fileSnapshot{path: path, sum: sha256.Sum256(data), exists: true}
 }
 
-// parseGoFile parses a Go source file with comments into a fresh FileSet. Only
-// the snapshot path is canonicalized (through canonicalPath) so the commit atom
-// locks, verifies, and renames the real inode rather than a symlink spelling;
-// the read and parse keep the caller's spelling, which feeds go/printer
-// positions and analyze's file prefix.
 func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	src, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -73,10 +68,6 @@ func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	return fset, file, newFileSnapshot(canon, src), nil
 }
 
-// parseGoFileIfExists is like parseGoFile but returns nil ASTs and an
-// exists=false snapshot when the file does not exist. The not-yet-existing-sink
-// snapshot path is canonicalized too, so two aliased spellings of one new sink
-// target one inode at commit.
 func parseGoFileIfExists(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	fset, file, snap, err := parseGoFile(path)
 	if err != nil {

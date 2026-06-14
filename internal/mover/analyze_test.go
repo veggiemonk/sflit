@@ -249,8 +249,6 @@ func analyzeTargetJSONHelper(t *testing.T, name, src string) (analyzeJSON, strin
 	return got, raw
 }
 
-// Verifies the contract facts an orchestrator consumes when piping
-// analyze→plan, run against write.go (a real source file in this package).
 func TestAnalyzeJSON_WriteGo(t *testing.T) {
 	raw, err := analyzeTargetJSON("write.go")
 	if err != nil {
@@ -297,10 +295,6 @@ func TestAnalyzeJSON_WriteGo(t *testing.T) {
 	assertSameDeclKeys(t, got, mdOut, "write.go")
 }
 
-// assertSameDeclKeys asserts the JSON map (got) and the Markdown map (md) name
-// the exact same set of declaration keys — both directions, so a dropped JSON
-// decl is caught even when a spurious add keeps the count equal. fileName is
-// the per-line prefix the Markdown decl lines carry ("<file>, <sig>  @s,e …").
 func assertSameDeclKeys(t *testing.T, got analyzeJSON, md, fileName string) {
 	t.Helper()
 	jsonKeys := make(map[string]bool, len(got.Declarations))
@@ -318,10 +312,6 @@ func assertSameDeclKeys(t *testing.T, got analyzeJSON, md, fileName string) {
 	}
 }
 
-// markdownDeclKeys parses the "<file>, <sig>  @s,e …" declaration lines of the
-// Markdown map into the same key vocabulary the JSON `key` field uses, so the
-// two projections can be compared as sets. Lines that do not start with the
-// file prefix (the Receivers/Constraints/Cycles sections, headers) are skipped.
 func markdownDeclKeys(md, fileName string) map[string]bool {
 	prefix := fileName + ", "
 	keys := map[string]bool{}
@@ -336,11 +326,6 @@ func markdownDeclKeys(md, fileName string) map[string]bool {
 	return keys
 }
 
-// markdownDeclKey maps a rendered Markdown signature back to the JSON `key`,
-// mirroring declFact.key() in reverse. The receiver and func/type names carry
-// type params in the Markdown ("(Repo[T]) Add", "func Map[T any]", "type
-// Box[T] struct") but the JSON key uses the base name ("Repo.Add", "Map",
-// "type Box"); leadingIdent stops at the first '[' so both sides agree.
 func markdownDeclKey(sig string) string {
 	switch {
 	case strings.HasPrefix(sig, "method ("):
@@ -361,9 +346,6 @@ func markdownDeclKey(sig string) string {
 	return sig
 }
 
-// leadingIdent returns the identifier at the start of s, stopping at the first
-// space, '(' or '[': "Box[T any] struct" → "Box"; "newApp(string) App" →
-// "newApp"; "init()" → "init"; "App struct" → "App".
 func leadingIdent(s string) string {
 	if i := strings.IndexAny(s, " (["); i >= 0 {
 		return s[:i]
@@ -371,8 +353,6 @@ func leadingIdent(s string) string {
 	return s
 }
 
-// keysOnlyIn returns the keys present in a but not b, sorted for stable test
-// diagnostics.
 func keysOnlyIn(a, b map[string]bool) []string {
 	var only []string
 	for k := range a {
@@ -445,9 +425,6 @@ func TestAnalyzeJSON_DeclKeysMatchMarkdown(t *testing.T) {
 	assertSameDeclKeys(t, got, mdOut, "app.go")
 }
 
-// analyzeGenericFixture exercises generic-receiver methods (value and pointer)
-// and a generic func, where the Markdown renders the type params ("(Repo[T])
-// Add") but the JSON key uses the base name ("Repo.Add").
 const analyzeGenericFixture = `package demo
 
 type Repo[T any] struct{ items []T }
@@ -480,7 +457,6 @@ func TestAnalyzeJSON_GenericReceiverRoundTrip(t *testing.T) {
 	assertSameDeclKeys(t, got, mdOut, "repo.go")
 }
 
-// A directory target must return a UsageError (maps to exit 2).
 func TestAnalyzeJSON_DirectoryReturnsUsageError(t *testing.T) {
 	dir := t.TempDir()
 	_, err := analyzeTargetJSON(dir)
@@ -537,7 +513,7 @@ func TestRunCLI_Analyze(t *testing.T) {
 
 	t.Run("success", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze", path}, nil, &stdout, &stderr); code != 0 {
+		if code := RunCLI([]string{"analyze", path}, nil, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
 		}
 		if !strings.HasPrefix(stdout.String(), "# analyze app.go") {
@@ -545,19 +521,19 @@ func TestRunCLI_Analyze(t *testing.T) {
 		}
 	})
 
-	t.Run("equals form", func(t *testing.T) {
+	t.Run("json flag after target", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze=" + path}, nil, &stdout, &stderr); code != 0 {
+		if code := RunCLI([]string{"analyze", path, "-json"}, nil, &stdout, &stderr); code != 0 {
 			t.Fatalf("exit %d, stderr:\n%s", code, stderr.String())
 		}
-		if !strings.HasPrefix(stdout.String(), "# analyze app.go") {
-			t.Errorf("-analyze=<file> stdout = %q", stdout.String())
+		if !strings.HasPrefix(stdout.String(), "{") {
+			t.Errorf("analyze <file> -json stdout = %q", stdout.String())
 		}
 	})
 
 	t.Run("missing target", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze"}, nil, &stdout, &stderr); code != 2 {
+		if code := RunCLI([]string{"analyze"}, nil, &stdout, &stderr); code != 2 {
 			t.Fatalf("exit %d, want 2", code)
 		}
 	})
@@ -565,7 +541,7 @@ func TestRunCLI_Analyze(t *testing.T) {
 	t.Run("missing file", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		if code := RunCLI(
-			[]string{"-analyze", filepath.Join(dir, "nope.go")},
+			[]string{"analyze", filepath.Join(dir, "nope.go")},
 			nil,
 			&stdout,
 			&stderr,
@@ -574,13 +550,16 @@ func TestRunCLI_Analyze(t *testing.T) {
 		}
 	})
 
-	t.Run("directory is usage error", func(t *testing.T) {
+	t.Run("directory is package mode", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := RunCLI([]string{"-analyze", dir}, nil, &stdout, &stderr); code != 2 {
-			t.Fatalf("exit %d, want 2; stderr:\n%s", code, stderr.String())
+		if code := RunCLI([]string{"analyze", dir}, nil, &stdout, &stderr); code != 0 {
+			t.Fatalf("exit %d, want 0; stderr:\n%s", code, stderr.String())
 		}
-		if !strings.Contains(stderr.String(), "package (directory) mode is not yet implemented") {
-			t.Errorf("stderr = %q", stderr.String())
+		if !strings.HasPrefix(stdout.String(), "# analyze "+dir+"\n") {
+			t.Errorf("stdout = %q", stdout.String())
+		}
+		if !strings.Contains(stdout.String(), "demo — 1 files,") {
+			t.Errorf("package header missing file count: %q", stdout.String())
 		}
 	})
 }

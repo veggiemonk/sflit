@@ -1,5 +1,5 @@
 # -analyze prints a read-only go-api-style structural map to stdout, exit 0.
-exec sflit -analyze app.go
+exec sflit analyze app.go
 stdout '# analyze app.go'
 stdout 'demo — \d+ lines, \d+ decls \(\d+ exported, \d+ unexported\)'
 stdout '## Declarations'
@@ -20,33 +20,47 @@ stdout 'App.Update ↔ App.handleKey'
 # analyze never writes: the source is byte-identical afterward.
 cmp app.go app.go.orig
 
-# --analyze is accepted too.
-exec sflit --analyze app.go
-stdout '# analyze app.go'
-
-# Go's equals form (-analyze=file) is accepted (it must not fall through to
-# the move-mode flag parser as an undefined flag).
-exec sflit -analyze=app.go
-stdout '# analyze app.go'
-exec sflit --analyze=app.go
-stdout '# analyze app.go'
+# A -json flag after the positional target is accepted (Go's flag package stops
+# at the first positional, so analyze re-parses the trailing flags).
+exec sflit analyze app.go -json
+stdout '"package": "demo"'
 
 # Extra positional after the target is a usage error (exit 2).
-! exec sflit -analyze app.go extra.go
-stderr 'usage: sflit -analyze <file.go>'
+! exec sflit analyze app.go extra.go
+stderr 'usage: sflit analyze <file'
 
 # Missing target is a usage error (exit 2).
-! exec sflit -analyze
-stderr 'usage: sflit -analyze <file.go>'
+! exec sflit analyze
+stderr 'usage: sflit analyze <file'
 
 # A missing file is an operation error (exit 1), not a usage error.
-! exec sflit -analyze nope.go
+! exec sflit analyze nope.go
 stderr 'analyze nope.go'
 
-# A directory target is a usage error: package mode is not yet implemented.
+# A directory target is package (directory) mode: one map over the package's
+# non-test files, with per-file ### subsections and the file prefix retained.
 mkdir sub
-! exec sflit -analyze sub
-stderr 'package \(directory\) mode is not yet implemented'
+cp app.go sub/app.go
+exec sflit analyze sub
+stdout '# analyze sub'
+stdout 'demo — 1 files, \d+ lines'
+stdout '### app.go'
+stdout 'app.go, type App struct  @\d+,\d+'
+
+# An empty directory (no non-test .go files) is a usage error (exit 2).
+mkdir empty
+! exec sflit analyze empty
+stderr 'no non-test \.go files'
+
+# A directory of two different packages is a usage error (exit 2).
+mkdir two
+cp app.go two/a.go
+exec sflit analyze two   # one package: fine
+mkdir two2
+cp app.go two2/a.go
+cp mainpkg.go two2/b.go
+! exec sflit analyze two2
+stderr 'multiple packages'
 
 -- app.go --
 //go:build linux
@@ -83,6 +97,10 @@ const (
 )
 
 func init() { fmt.Println(prefix) }
+-- mainpkg.go --
+package main
+
+func main() {}
 -- app.go.orig --
 //go:build linux
 
