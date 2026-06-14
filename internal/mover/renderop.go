@@ -173,12 +173,12 @@ func (p *renderOp) applyMove() {
 
 // travelClass is the one classification of p.extracted: which whole decls,
 // whole specs, and narrowed ValueSpec name-indices travel with the selection.
-// Both [renderOp.applyMove] (source-AST mutation) and [renderOp.travelSet]
-// (reference tracking for validateNoStrandedRefs) derive their views from a
-// single classifyTravel pass, so the e.Origin/o.Names switch lives in exactly
-// one place. Indices — not names — are the canonical narrowed key, because
-// applyMove's trimValueSpec aligns ValueSpec.Values to Names by position;
-// names are cheap to derive (vs.Names[j].Name) for the reference walk.
+// Both [renderOp.applyMove] (source-AST mutation) and buildPlanDest (the
+// destination-directory map [validateStrandedRefs] walks) derive their views
+// from a single classifyTravel pass, so the e.Origin/o.Names switch lives in
+// exactly one place. Indices — not names — are the canonical narrowed key,
+// because applyMove's trimValueSpec aligns ValueSpec.Values to Names by
+// position; names are cheap to derive (vs.Names[j].Name) for the reference walk.
 //
 // comments is the set of comment groups travelling with the selection;
 // applyMove removes them from SrcFile.Comments so they never print twice.
@@ -227,36 +227,6 @@ func (p renderOp) classifyTravel() travelClass {
 		}
 	}
 	return tc
-}
-
-// travelSet adapts classifyTravel for validateNoStrandedRefs, which tracks
-// references at the spec level via ast.Object: it returns the set of
-// declarations/specs that travel and the per-ValueSpec name maps for narrowed
-// specs. A whole-decl match on a GenDecl expands to each spec individually
-// (spec-level granularity, unlike applyMove which drops the whole GenDecl).
-func (p renderOp) travelSet() (travelling map[any]bool, travellingNames map[*ast.ValueSpec]map[string]bool) {
-	tc := p.classifyTravel()
-	travelling = make(map[any]bool, len(tc.decls)+len(tc.specs))
-	travellingNames = make(map[*ast.ValueSpec]map[string]bool, len(tc.names))
-	for d := range tc.decls {
-		if gd, ok := d.(*ast.GenDecl); ok {
-			for _, s := range gd.Specs {
-				travelling[s] = true
-			}
-			continue
-		}
-		travelling[d] = true
-	}
-	for s := range tc.specs {
-		travelling[s] = true
-	}
-	for vs, idx := range tc.names {
-		travellingNames[vs] = make(map[string]bool, len(idx))
-		for j := range idx {
-			travellingNames[vs][vs.Names[j].Name] = true
-		}
-	}
-	return travelling, travellingNames
 }
 
 // trimValueSpec removes the names at the given indices from vs, keeping

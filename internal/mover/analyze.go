@@ -12,7 +12,7 @@
 // params"), so an LLM turns the map directly into a plan.
 //
 // refs/uses are resolved syntactically against the file's object set, so they
-// carry the same documented edge caveats as validateNoStrandedRefs, in two
+// carry the same documented edge caveats as validateStrandedRefs, in two
 // directions: a shadowing local can produce a *false* edge, and — because
 // without a type checker only bare-name references and receiver-self method
 // calls (a.method) resolve — a method reached through a non-receiver value

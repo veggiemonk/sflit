@@ -24,8 +24,8 @@ import (
 // selector key ([specKeys]) without re-deriving its GenDecl; callers that only
 // need node identity range with `for _, n := range …` and ignore it. It is the
 // single top-level walk behind the package-name collector ([validateImportAliases]),
-// the stranded-reference checks ([validateNoStrandedRefs], plan reverse pass),
-// the plan-dest map ([buildPlanDest]), and analyze's fact collector.
+// the stranded-reference check ([validateStrandedRefs] and its reverse pass),
+// the destination-dir map ([buildPlanDest]), and analyze's fact collector.
 func topLevelNodes(f *ast.File) iter.Seq2[token.Token, ast.Node] {
 	return func(yield func(token.Token, ast.Node) bool) {
 		for _, d := range f.Decls {
@@ -73,7 +73,7 @@ func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 		return nil, nil, fileSnapshot{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	fset := token.NewFileSet()
-	// validateNoStrandedRefs depends on ast.Object resolution for reference
+	// validateStrandedRefs depends on ast.Object resolution for reference
 	// tracking. parser.SkipObjectResolution must NOT be added to this mode.
 	file, err := parser.ParseFile(fset, path, src, parser.ParseComments)
 	if err != nil {

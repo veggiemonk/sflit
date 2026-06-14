@@ -5,6 +5,21 @@ import (
 	"testing"
 )
 
+// renderFiles renders both halves of one op — a test convenience around
+// renderSource + renderSink. Production renders them separately in runSplit
+// (and never renders the source on copy), so this lives with the tests.
+func renderFiles(op renderOp) ([]byte, []byte, error) {
+	srcBytes, err := renderSource(op)
+	if err != nil {
+		return nil, nil, err
+	}
+	sinkBytes, err := renderSink(op)
+	if err != nil {
+		return nil, nil, err
+	}
+	return srcBytes, sinkBytes, nil
+}
+
 func TestRender_AddsImportToNewSink(t *testing.T) {
 	fset, src := mustParse(t, `package p
 

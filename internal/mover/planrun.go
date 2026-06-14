@@ -1,29 +1,25 @@
-// planrun.go — owns the batch executor: parse one source, fan N selections
-// over it, validate disjointness and cross-entry stranded refs, apply every
-// drop to the single source AST in one pass, render one source + N sinks, and
-// commit all N+1 files as one ADR-0001 atom (generalised in write.go).
-//
-// The whole plan is one optimistic transaction: an errConflict re-runs the
-// entire pipeline against fresh content inside runPlan's retry loop, exactly
-// as single-shot Run does (ADR-0002 §"Commit and retry").
+// planrun.go — owns the batch (-plan) entry points and plan-specific
+// validation: runPlan / runPlanDryRun lower a Plan to []splitInput and route
+// through the shared runSplit pipeline (split.go), and the validatePlan*
+// helpers enforce the path-level guarantees a plan adds over single-shot
+// (selection disjointness, no duplicate sinks, same-directory move). The
+// parse→select→validate→render→commit body itself lives once in split.go;
+// single-shot (Run) is its N=1 case (ADR-0002).
 package mover
 
 import (
-	"errors"
 	"fmt"
 	"go/ast"
 	"log/slog"
-	"path/filepath"
-	"strings"
 )
 
-// planEntry is one resolved split: the plan entry, its built renderOp, the
-// matched declaration keys (for the result and for disjointness), the
-// comment-carrying extractions (for the combined applyMove), and the sink's
-// pre-image snapshot for the commit.
-type planEntry struct {
+// splitEntry is one resolved split: its built renderOp (which carries the sink
+// path, selection summary, and header), the matched declaration keys (for the
+// result and for disjointness), the comment-carrying extractions (for the
+// combined applyMove), and the sink's pre-image snapshot for the commit. It is
+// the per-entry unit both single-shot (N=1) and batch (N) resolution produce.
+type splitEntry struct {
 	op        renderOp
-	ps        PlanSplit
 	extracted []extraction
 	keys      []string
 	sinkSnap  fileSnapshot
@@ -55,22 +51,11 @@ func runPlan(plan Plan, retries int, log *slog.Logger, hookBeforeCommit func()) 
 	if err := validatePlanPreFlight(plan); err != nil {
 		return PlanResult{}, err
 	}
-	if retries <= 0 {
-		retries = defaultRetries
-	}
-	var err error
-	for attempt := 0; attempt <= retries; attempt++ {
-		var res PlanResult
-		res, err = runPlanOnce(plan, log, hookBeforeCommit, false)
-		if !errors.Is(err, errConflict) {
-			res.Attempts = attempt + 1
-			return res, err
-		}
-		if attempt < retries {
-			log.Info("plan commit conflict, retrying", "attempt", attempt+1, "of", retries+1)
-		}
-	}
-	return PlanResult{Attempts: retries + 1}, fmt.Errorf("gave up after %d attempts: %w", retries+1, err)
+	out, err := runSplitWithRetry(
+		plan.Source, plan.Move, planInputs(plan),
+		retries, log, hookBeforeCommit, planEntryErr,
+	)
+	return out.planResult(), err
 }
 
 // runPlanDryRun validates, resolves, and renders a plan exactly as runPlan
@@ -85,130 +70,31 @@ func runPlanDryRun(plan Plan, log *slog.Logger) (PlanResult, error) {
 	if err := validatePlanPreFlight(plan); err != nil {
 		return PlanResult{}, err
 	}
-	res, err := runPlanOnce(plan, log, nil, true)
+	out, err := runSplit(plan.Source, plan.Move, planInputs(plan), log, nil, true, planEntryErr)
 	if err != nil {
 		return PlanResult{}, err
 	}
-	res.Attempts = 1
-	return res, nil
+	out.attempts = 1
+	return out.planResult(), nil
 }
 
-// runPlanOnce is one optimistic attempt: parse the source once, resolve every
-// entry's selection against that one AST, validate each entry structurally plus
-// the plan-wide disjointness and stranded-ref checks, then — only after all
-// validation passes — apply every move to the source, render, and commit. A
-// validation failure leaves nothing written and the source AST untouched.
-//
-// When dryRun is true, hookBeforeCommit and the commit are skipped: the
-// function returns the populated PlanResult without touching the filesystem.
-func runPlanOnce(plan Plan, log *slog.Logger, hookBeforeCommit func(), dryRun bool) (PlanResult, error) {
-	fset, src, srcSnap, err := parseGoFile(plan.Source)
-	if err != nil {
-		return PlanResult{}, err
-	}
-	log.Info("parsed plan source", "path", plan.Source, "decls", len(src.Decls), "entries", len(plan.Splits))
-
-	// Path-level disjointness (sink==source, duplicate sinks) is validated once
-	// in runPlan before the retry loop: it depends only on the plan's paths,
-	// invariant across content-conflict retries.
-
-	entries := make([]planEntry, len(plan.Splits))
-	for i, ps := range plan.Splits {
-		sinkFset, origSink, sinkSnap, err := parseGoFileIfExists(ps.Sink)
-		if err != nil {
-			return PlanResult{}, err
-		}
-		matches, err := selectForSplit(src, ps)
-		if err != nil {
-			return PlanResult{}, planEntryErr(i, ps.Sink, err)
-		}
-		extracted := extractMatches(fset, src, matches)
-		op := buildRenderOp(fset, sinkFset, plan.Source, ps.Sink, src, origSink, extracted, plan.Move)
-		op.Selection = splitSelectionSummary(ps)
-		op.Header = ps.Header
-		// Structural checks per entry; the stranded-ref check is replaced by the
-		// plan-wide pass below (a sibling sink in the same package must not read
-		// as "staying behind").
-		if _, err := validateRenderOpStructural(op, origSink, src); err != nil {
-			return PlanResult{}, planEntryErr(i, ps.Sink, err)
-		}
-		entries[i] = planEntry{
-			op:        op,
-			ps:        ps,
-			extracted: extracted,
-			keys:      matchedKeys(matches),
-			sinkSnap:  sinkSnap,
+// planInputs lowers a plan's N entries to the mode-neutral []splitInput runSplit
+// consumes: each entry's sink, header, selection summary, and a selector closure
+// deferring to selectForSplit (keys, or regex/receiver). Path-level disjointness
+// (sink==source, duplicate sinks) is validated once by validatePlanPreFlight
+// before the retry loop — it depends only on the plan's paths.
+func planInputs(plan Plan) []splitInput {
+	inputs := make([]splitInput, len(plan.Splits))
+	for i := range plan.Splits {
+		ps := plan.Splits[i]
+		inputs[i] = splitInput{
+			sink:      ps.Sink,
+			header:    ps.Header,
+			selection: splitSelectionSummary(ps),
+			selector:  func(f *ast.File) ([]match, error) { return selectForSplit(f, ps) },
 		}
 	}
-
-	if err := validatePlanKeysDisjoint(entries); err != nil {
-		return PlanResult{}, err
-	}
-	if err := validatePlanStrandedRefs(src, plan.Source, plan.Move, entries); err != nil {
-		return PlanResult{}, err
-	}
-
-	// All validation passed: now mutate. Apply every entry's drops to the one
-	// source AST in a single classifyTravel pass (move only); copy leaves the
-	// source intact.
-	var srcBytes []byte
-	if plan.Move {
-		var all []extraction
-		for i := range entries {
-			all = append(all, entries[i].extracted...)
-		}
-		combined := renderOp{Fset: fset, SrcFile: src, SrcPath: plan.Source, extracted: all, Move: true}
-		combined.applyMove()
-		srcBytes, err = renderSource(combined)
-		if err != nil {
-			return PlanResult{}, err
-		}
-	}
-
-	sinks := make([]commitEntry, 0, len(entries))
-	splitResults := make([]PlanSplitResult, len(entries))
-	for i := range entries {
-		b, err := renderSink(entries[i].op)
-		if err != nil {
-			return PlanResult{}, planEntryErr(i, entries[i].ps.Sink, err)
-		}
-		sinkPath := entries[i].ps.Sink
-		sinks = append(sinks, commitEntry{
-			label: "sink " + sinkPath,
-			snap:  entries[i].sinkSnap,
-			data:  b,
-			wrapRenameErr: func(rerr error) error {
-				return fmt.Errorf(
-					"rename sink %s (earlier sinks may already be committed): %w",
-					sinkPath,
-					rerr,
-				)
-			},
-		})
-		splitResults[i] = PlanSplitResult{Sink: sinkPath, Matched: entries[i].keys}
-	}
-
-	if !dryRun {
-		if hookBeforeCommit != nil {
-			hookBeforeCommit()
-		}
-		if err := newPlanCommit(plan.Move, srcSnap, srcBytes, sinks).run(); err != nil {
-			return PlanResult{}, err
-		}
-		for _, s := range sinks {
-			log.Info("wrote file", "path", s.snap.path, "bytes", len(s.data))
-		}
-		if plan.Move {
-			log.Info("wrote file", "path", plan.Source, "bytes", len(srcBytes))
-		}
-	}
-
-	return PlanResult{
-		Source:                plan.Source,
-		Move:                  plan.Move,
-		DeclarationsRemaining: countNonImportDecls(src.Decls),
-		Splits:                splitResults,
-	}, nil
+	return inputs
 }
 
 // matchedKeys returns the declKeys of every match, the per-entry "matched"
@@ -292,7 +178,7 @@ func validatePlanSinks(plan Plan) error {
 // validatePlanKeysDisjoint enforces selection disjointness (ADR-0002 step 3):
 // no declaration is selected by two entries. A usage error (exit 2) — the
 // orchestrator fixes the overlap in the plan.
-func validatePlanKeysDisjoint(entries []planEntry) error {
+func validatePlanKeysDisjoint(entries []splitEntry) error {
 	owner := make(map[string]int)
 	for i := range entries {
 		for _, k := range entries[i].keys {
@@ -300,9 +186,9 @@ func validatePlanKeysDisjoint(entries []planEntry) error {
 				return usageError(fmt.Errorf(
 					"plan entries %d (sink %s) and %d (sink %s) both select %s; selections must be disjoint",
 					prev+1,
-					entries[prev].ps.Sink,
+					entries[prev].op.SinkPath,
 					i+1,
-					entries[i].ps.Sink,
+					entries[i].op.SinkPath,
 					k,
 				))
 			}
@@ -310,231 +196,4 @@ func validatePlanKeysDisjoint(entries []planEntry) error {
 		}
 	}
 	return nil
-}
-
-// dirIdentity returns a stable key for the directory of path: pathFoldKey
-// canonicalizes the longest existing ancestor (symlink-resolved) and folds the
-// not-yet-created remainder (case and Unicode normalization). Two paths share a
-// destination package iff their identities are equal. The source directory
-// always exists and resolves; multiple new sinks in one new directory group
-// together — and, because the remainder is folded, two aliased spellings of one
-// new package directory (case, e.g. new/ vs New/, or NFC/NFD of an accented
-// name) now group as ONE destination, so a legitimate cross-reference between
-// two such sinks is no longer falsely flagged stranded.
-func dirIdentity(path string) string {
-	return pathFoldKey(filepath.Dir(filepath.Clean(path)))
-}
-
-// validatePlanStrandedRefs is the cross-entry generalisation of
-// validateNoStrandedRefs: a reference X→Y is stranded iff X and Y end up in
-// different destination packages (directories). It assigns every top-level
-// declaration a destination directory (the source dir, or the sink dir of the
-// entry that moves it), then checks both directions. The per-entry single-shot
-// check cannot be reused because it treats a declaration moving to a sibling
-// sink as "staying behind" and would reject valid splits where two sinks share
-// one new package (ADR-0002; TODO.md "consumer fork in travelSet"). Resolution
-// is file-local (ast.Object), carrying the same blind spots as the single-shot
-// check (sibling source files, shadowing locals).
-func validatePlanStrandedRefs(src *ast.File, srcPath string, move bool, entries []planEntry) error {
-	pd := buildPlanDest(src, srcPath, entries)
-
-	// Forward (both modes): a declaration moved to dir d must not reference a
-	// top-level name whose destination differs from d — the sink would not
-	// compile. e.Decl is the synthetic narrowed node for a partial spec, so
-	// narrowing is handled by construction.
-	for i := range entries {
-		homeDir := dirIdentity(entries[i].ps.Sink)
-		for _, e := range entries[i].extracted {
-			stranded := pd.crossDirRefs(e.Decl, homeDir)
-			if len(stranded) > 0 {
-				return planEntryErr(i, entries[i].ps.Sink, fmt.Errorf(
-					"cannot %s declarations into a different package: %s references %s, which does not land in the same package; move them into the same sink or refactor first",
-					entries[i].op.opVerb(),
-					joinKeys(declKeys(e.Decl)),
-					joinKeys(stranded),
-				))
-			}
-		}
-	}
-
-	// Reverse (move only): a declaration staying in the source must not
-	// reference a name that moves to a different package.
-	if !move {
-		return nil
-	}
-	srcDir := pd.srcDir
-	for tok, n := range topLevelNodes(src) {
-		switch x := n.(type) {
-		case *ast.FuncDecl:
-			if pd.declDest[x] != srcDir {
-				continue // moves away; handled by the forward pass
-			}
-			if away := pd.crossDirRefs(x, srcDir); len(away) > 0 {
-				return strandedReverseErr(srcPath, declKeys(x), away)
-			}
-		case *ast.ValueSpec:
-			if pd.declDest[x] != srcDir && pd.declDest[x] != "" {
-				continue // whole spec moves away
-			}
-			if pd.nameDest[x] != nil {
-				// Narrowed spec: the shared type and the kept names' values
-				// stay in the source; check only those.
-				if x.Type != nil {
-					if away := pd.crossDirRefs(x.Type, srcDir); len(away) > 0 {
-						return strandedReverseErr(srcPath, specKeys(tok, x), away)
-					}
-				}
-				for j, nm := range x.Names {
-					if pd.nameDest[x][nm.Name] != "" && pd.nameDest[x][nm.Name] != srcDir {
-						continue // this name moves away
-					}
-					if j >= len(x.Values) {
-						continue
-					}
-					if away := pd.crossDirRefs(x.Values[j], srcDir); len(away) > 0 {
-						return strandedReverseErr(srcPath, []string{nm.Name}, away)
-					}
-				}
-				continue
-			}
-			if away := pd.crossDirRefs(x, srcDir); len(away) > 0 {
-				return strandedReverseErr(srcPath, specKeys(tok, x), away)
-			}
-		case *ast.TypeSpec:
-			if pd.declDest[x] != srcDir && pd.declDest[x] != "" {
-				continue // whole spec moves away
-			}
-			if away := pd.crossDirRefs(x, srcDir); len(away) > 0 {
-				return strandedReverseErr(srcPath, specKeys(tok, x), away)
-			}
-		}
-	}
-	return nil
-}
-
-func strandedReverseErr(srcPath string, keys, away []string) error {
-	return fmt.Errorf(
-		"cannot move out of %s: remaining declaration %s references %s, which moves to a different package; move them together or refactor first",
-		srcPath,
-		joinKeys(keys),
-		joinKeys(away),
-	)
-}
-
-// planDest maps each top-level declaration (and each narrowed value-spec name)
-// to the directory identity it ends up in after the plan applies. Everything
-// defaults to the source directory; an entry overrides its selection to the
-// entry's sink directory.
-type planDest struct {
-	declDest map[any]string                       // FuncDecl or spec node -> dir identity
-	nameDest map[*ast.ValueSpec]map[string]string // narrowed name -> dir identity
-	srcDir   string
-}
-
-func buildPlanDest(src *ast.File, srcPath string, entries []planEntry) planDest {
-	srcDir := dirIdentity(srcPath)
-	pd := planDest{
-		srcDir:   srcDir,
-		declDest: make(map[any]string),
-		nameDest: make(map[*ast.ValueSpec]map[string]string),
-	}
-	for _, n := range topLevelNodes(src) {
-		pd.declDest[n] = srcDir
-	}
-	for i := range entries {
-		dir := dirIdentity(entries[i].ps.Sink)
-		tc := renderOp{extracted: entries[i].extracted}.classifyTravel()
-		for d := range tc.decls {
-			if gd, ok := d.(*ast.GenDecl); ok {
-				for _, s := range gd.Specs {
-					pd.declDest[s] = dir
-				}
-				continue
-			}
-			pd.declDest[d] = dir
-		}
-		for s := range tc.specs {
-			pd.declDest[s] = dir
-		}
-		for vs, idx := range tc.names {
-			if pd.nameDest[vs] == nil {
-				pd.nameDest[vs] = make(map[string]string)
-			}
-			for j := range idx {
-				pd.nameDest[vs][vs.Names[j].Name] = dir
-			}
-		}
-	}
-	return pd
-}
-
-// crossDirRefs returns, deduplicated and in first-appearance order, the
-// top-level names referenced by node whose destination directory differs from
-// homeDir. Struct-literal field-name keys are skipped (they resolve to file
-// scope, go.dev/issue/45160), matching validateNoStrandedRefs.
-func (pd planDest) crossDirRefs(node ast.Node, homeDir string) []string {
-	var out []string
-	seen := make(map[string]bool)
-	skip := fieldNameKeys(node)
-	ast.Inspect(node, func(n ast.Node) bool {
-		id, ok := n.(*ast.Ident)
-		if !ok || skip[id] {
-			return true
-		}
-		if id.Obj == nil || id.Obj.Decl == nil {
-			return true
-		}
-		dir, isTop := pd.destOf(id)
-		if isTop && dir != homeDir && !seen[id.Name] {
-			seen[id.Name] = true
-			out = append(out, id.Name)
-		}
-		return true
-	})
-	return out
-}
-
-// destOf resolves the destination directory of the top-level declaration id
-// refers to. A narrowed value-spec name resolves to its per-name destination;
-// otherwise the declaring node's destination. isTop is false when id does not
-// resolve to a top-level declaration of the source file.
-func (pd planDest) destOf(id *ast.Ident) (dir string, isTop bool) {
-	decl := id.Obj.Decl
-	if vs, ok := decl.(*ast.ValueSpec); ok {
-		if m := pd.nameDest[vs]; m != nil {
-			if d, ok := m[id.Name]; ok {
-				return d, true
-			}
-		}
-	}
-	if d, ok := pd.declDest[decl]; ok {
-		return d, true
-	}
-	return "", false
-}
-
-func joinKeys(keys []string) string {
-	return strings.Join(keys, ", ")
-}
-
-// newPlanCommit builds the N+1-file commit for a plan: every sink (plan order)
-// first, then — on move — the rewritten source last, the same "failure leaves
-// duplicates, never data loss" ordering as the single-shot move generalised to
-// N sinks. On copy the source is verify-only (lock-free, never written),
-// exactly as newCopyCommit (ADR-0001 Amendment 2).
-func newPlanCommit(move bool, srcSnap fileSnapshot, srcBytes []byte, sinks []commitEntry) commit {
-	if move {
-		entries := make([]commitEntry, 0, len(sinks)+1)
-		entries = append(entries, sinks...)
-		entries = append(entries, commitEntry{
-			label: "src",
-			snap:  srcSnap,
-			data:  srcBytes,
-			wrapRenameErr: func(err error) error {
-				return fmt.Errorf("rename src (sinks already committed): %w", err)
-			},
-		})
-		return commit{entries: entries}
-	}
-	return commit{entries: sinks, verifyOnly: []fileSnapshot{srcSnap}}
 }

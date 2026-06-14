@@ -83,7 +83,7 @@ func TestParseSnapshotMissingSink(t *testing.T) {
 }
 
 func TestParse_ObjectResolutionEnabled(t *testing.T) {
-	// validateNoStrandedRefs depends on id.Obj != nil for package-level references.
+	// validateStrandedRefs depends on id.Obj != nil for package-level references.
 	// This test guards against parser.SkipObjectResolution being added to parseGoFile.
 	src := "package p\n\nfunc helper() {}\n\nfunc Foo() { helper() }\n"
 	dir := t.TempDir()
@@ -102,7 +102,7 @@ func TestParse_ObjectResolutionEnabled(t *testing.T) {
 	if id.Obj == nil {
 		t.Fatal(
 			"parseGoFile returned file with Obj=nil for local reference;" +
-				" validateNoStrandedRefs would silently miss it" +
+				" validateStrandedRefs would silently miss it" +
 				" — do not add parser.SkipObjectResolution",
 		)
 	}

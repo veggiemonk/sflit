@@ -14,30 +14,23 @@ import (
 	"golang.org/x/tools/imports"
 )
 
-// renderFiles produces the final source and sink bytes.
-// The source is printed through op.Fset and post-processed by goimports.
-// The sink is rendered as two segments: any pre-existing sink content
-// (printed through op.SinkFset) followed by the moved-decls segment
-// (printed through op.Fset). Each segment is printed with its own
-// FileSet so go/printer's per-file line-gap heuristics don't bleed across
-// boundaries — that bleed is what made comments from a moved decl land
-// before existing sink decls in the shared-fset prototype.
-func renderFiles(op renderOp) ([]byte, []byte, error) {
-	srcBytes, err := renderSource(op)
-	if err != nil {
-		return nil, nil, err
-	}
-	sinkBytes, err := renderSink(op)
-	if err != nil {
-		return nil, nil, err
-	}
-	return srcBytes, sinkBytes, nil
+// renderedFile pairs a file's pre-image snapshot with the bytes freshly
+// rendered from it, so the snapshot a commit verifies and the bytes it writes
+// cannot drift apart between render and commit (they are passed as one value,
+// not two positional arguments). The bytes-empty value (only snap set) is the
+// copy-mode source: verified lock-free, never written (ADR-0001 Amendment 2).
+type renderedFile struct {
+	bytes []byte
+	snap  fileSnapshot
 }
 
-// renderSource prints the (post-applyMove) source AST through goimports. In
-// batch mode this is called once after every split's drops are applied to the
-// single shared source AST; in single-shot it is one of the two renderFiles
-// halves.
+// renderSource prints the (post-applyMove) source AST through goimports. It is
+// called once per split, after every entry's drops are applied to the single
+// shared source AST (move only — a copy never renders the source). The sink is
+// rendered separately by renderSink: each is printed with its own FileSet so
+// go/printer's per-file line-gap heuristics don't bleed across the boundary —
+// that bleed is what made comments from a moved decl land before existing sink
+// decls in the shared-fset prototype.
 func renderSource(op renderOp) ([]byte, error) {
 	srcBytes, err := printAndFormat(op.Fset, op.SrcFile, op.SrcPath)
 	if err != nil {

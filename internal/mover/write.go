@@ -252,9 +252,9 @@ type commitEntry struct {
 // re-run will collide on them, so the user needs the breadcrumb to recover.
 //
 // The ordered-entry shape generalises the commit atom from 2 files to N+1,
-// the interface batch/plan mode builds on (ADR-0002). newMoveCommit and
-// newCopyCommit are the constructors that pin the entry order and error
-// strings; the window logic lives here exactly once.
+// the interface single-shot (N=1) and batch (N) both build on (ADR-0002).
+// newSplitCommit (commit_build.go) is the one constructor that pins the entry
+// order and rename-error strings; the window logic lives here exactly once.
 func (c commit) run() error {
 	if err := c.checkInvariants(); err != nil {
 		return err

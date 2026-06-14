@@ -571,9 +571,9 @@ func TestValidatePlanSinks_OneBased(t *testing.T) {
 // TestValidatePlanKeysDisjoint_OneBased pins 1-based numbering in
 // validatePlanKeysDisjoint.
 func TestValidatePlanKeysDisjoint_OneBased(t *testing.T) {
-	entries := []planEntry{
-		{ps: PlanSplit{Sink: "a.go"}, keys: []string{"Foo"}},
-		{ps: PlanSplit{Sink: "b.go"}, keys: []string{"Foo"}},
+	entries := []splitEntry{
+		{op: renderOp{SinkPath: "a.go"}, keys: []string{"Foo"}},
+		{op: renderOp{SinkPath: "b.go"}, keys: []string{"Foo"}},
 	}
 	err := validatePlanKeysDisjoint(entries)
 	if err == nil {

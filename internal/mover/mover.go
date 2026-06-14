@@ -67,101 +67,25 @@ func Run(cfg Config) (Result, error) {
 	if err := cfg.Validate(); err != nil {
 		return Result{}, err
 	}
-	retries := cfg.retries()
-	var err error
-	for attempt := 0; attempt <= retries; attempt++ {
-		var res Result
-		res, err = runOnce(cfg)
-		if !errors.Is(err, errConflict) {
-			res.Attempts = attempt + 1
-			return res, err
-		}
-		// Only log when a retry actually follows; the final attempt gives up
-		// without retrying and the message would be misleading.
-		if attempt < retries {
-			cfg.logger().Info("commit conflict, retrying", "attempt", attempt+1, "of", retries+1)
-		}
+	// Single-shot is the N=1 split: one entry, single-shot error vocabulary
+	// (rawEntryErr — no "plan entry N" attribution).
+	input := splitInput{
+		sink:      cfg.Sink,
+		selection: selectionSummary(cfg),
+		selector:  func(f *ast.File) ([]match, error) { return selectDecls(f, cfg) },
 	}
-	return Result{Attempts: retries + 1}, fmt.Errorf("gave up after %d attempts: %w", retries+1, err)
-}
-
-// runOnce executes one optimistic attempt: parse, select, op, render,
-// commit. A concurrent writer landing between parse and commit surfaces as
-// errConflict with nothing written.
-func runOnce(cfg Config) (Result, error) {
-	log := cfg.logger()
-
-	fset, src, srcSnap, err := parseGoFile(cfg.Source)
-	if err != nil {
-		return Result{}, err
-	}
-	log.Info("parsed source", "path", cfg.Source, "decls", len(src.Decls))
-
-	sinkFset, origSink, sinkSnap, err := parseGoFileIfExists(cfg.Sink)
-	if err != nil {
-		return Result{}, err
-	}
-	if origSink != nil {
-		log.Info("parsed sink", "path", cfg.Sink, "decls", len(origSink.Decls))
-	} else {
-		log.Info("sink will be created", "path", cfg.Sink)
-	}
-
-	matches, err := selectDecls(src, cfg)
-	if err != nil {
-		return Result{}, err
-	}
-	log.Info("selected declarations", "count", len(matches))
-
-	extracted := extractMatches(fset, src, matches)
-	op := buildRenderOp(fset, sinkFset, cfg.Source, cfg.Sink, src, origSink, extracted, cfg.Move)
-	op.Selection = selectionSummary(cfg)
-	if err := validateRenderOp(op, origSink, src); err != nil {
-		return Result{}, err
-	}
-	log.Info("validation passed")
-
-	// Only now — after validation, and only on move — is the source AST
-	// mutated. Selection, extraction, and op building are read-only on
-	// the source, so a copy or a failed validation never alters it.
-	op.applyMove()
-
-	srcBytes, sinkBytes, err := renderFiles(op)
-	if err != nil {
-		return Result{}, err
-	}
-	if cfg.testHookBeforeCommit != nil {
-		cfg.testHookBeforeCommit()
-	}
-	// On move, both source and sink are locked, verified, and written. On copy,
-	// only the sink is locked and written; the source pre-image is verified
-	// lock-free (ADR-0001 Amendment 2). Each entry carries its own snapshot, so
-	// "written" implies "locked+verified" by construction (ADR-0002 fold).
-	if cfg.Move {
-		if err := newMoveCommit(srcSnap, srcBytes, sinkSnap, sinkBytes).run(); err != nil {
-			return Result{}, err
-		}
-		log.Info("wrote file", "path", cfg.Source, "bytes", len(srcBytes))
-		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
-	} else {
-		if err := newCopyCommit(srcSnap, sinkSnap, sinkBytes).run(); err != nil {
-			return Result{}, fmt.Errorf("write sink %s: %w", cfg.Sink, err)
-		}
-		log.Info("wrote file", "path", cfg.Sink, "bytes", len(sinkBytes))
-	}
-
-	matched := make([]string, 0, len(matches))
-	for _, m := range matches {
-		matched = append(matched, declKeys(m.Decl)...)
-	}
-
-	return Result{
-		Source:                cfg.Source,
-		Sink:                  cfg.Sink,
-		Move:                  cfg.Move,
-		Matched:               matched,
-		DeclarationsRemaining: countNonImportDecls(op.SrcFile.Decls),
-	}, nil
+	// result() carries Attempts even on the error path (out is otherwise zero),
+	// matching the pre-collapse Run.
+	out, err := runSplitWithRetry(
+		cfg.Source,
+		cfg.Move,
+		[]splitInput{input},
+		cfg.retries(),
+		cfg.logger(),
+		cfg.testHookBeforeCommit,
+		rawEntryErr,
+	)
+	return out.result(), err
 }
 
 // countNonImportDecls returns the number of declarations that are not import

@@ -146,40 +146,42 @@ func selectionSummary(cfg Config) string {
 // validateRenderOp checks invariants before any file is written. origSink is the
 // sink file as loaded from disk (may be nil); origSrc is the source file.
 //
-// It is the single-shot composition: every structural check
-// ([validateRenderOpStructural]) followed by the file-local stranded-reference
-// check ([validateNoStrandedRefs]). Batch (plan) mode runs the structural
-// checks per entry but replaces the per-entry stranded check with one
-// cross-entry pass ([validatePlanStrandedRefs]), because the single-entry
-// check treats a declaration moving to a sibling sink as "staying behind" and
-// would false-positive when two sinks share one destination package.
+// It is the N=1 composition: every structural check
+// ([validateRenderOpStructural]) followed by the stranded-reference check
+// ([validateStrandedRefs]) over a one-entry split. Batch (plan) mode runs the
+// same structural checks per entry but calls [validateStrandedRefs] once over
+// all N entries — the same destination-package model, so single-shot is just
+// its N=1 case.
 func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
-	same, err := validateRenderOpStructural(op, origSink, origSrc)
-	if err != nil {
+	if err := validateRenderOpStructural(op, origSink, origSrc); err != nil {
 		return err
 	}
-	return validateNoStrandedRefs(op, same)
+	return validateStrandedRefs(
+		op.SrcFile, op.SrcPath, op.Move,
+		[]splitEntry{{op: op, extracted: op.extracted}},
+		rawEntryErr,
+	)
 }
 
 // validateRenderOpStructural runs every pre-write invariant except the
 // stranded-reference check: empty selection, package match, file identity,
 // same-directory copy, per-file role guards, directives, build constraints,
-// import-alias collisions, and package-namespace collisions. It returns the
-// precomputed sameDir result so the caller can thread it into the stranded
-// check without a second stat. Splitting this out lets plan mode reuse the
-// structural checks per entry while running a single cross-entry stranded pass.
-func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) (sameDirResult bool, err error) {
+// import-alias collisions, and package-namespace collisions. Splitting this
+// out lets every entry reuse the structural checks while [validateStrandedRefs]
+// runs once over all entries (the destination-package model computes directory
+// identity itself, so no sameDir result is threaded out).
+func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error {
 	// Empty selection: op's sink has no decls appended beyond the original.
 	if len(op.SinkFile.Decls) == op.OrigSinkDeclCount {
 		selection := op.Selection
 		if selection == "" {
 			selection = "selection criteria"
 		}
-		return false, fmt.Errorf("no declarations matched in %s for %s", op.SrcPath, selection)
+		return fmt.Errorf("no declarations matched in %s for %s", op.SrcPath, selection)
 	}
 	// Package mismatch.
 	if origSink != nil && origSink.Name.Name != origSrc.Name.Name {
-		return false, fmt.Errorf(
+		return fmt.Errorf(
 			"sink %s has package %q, but source %s has package %q",
 			op.SinkPath, origSink.Name.Name, op.SrcPath, origSrc.Name.Name,
 		)
@@ -191,27 +193,27 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) (sameD
 	// mode-specific checks below.
 	sameF, err := sameFile(op.SrcPath, op.SinkPath)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if sameF {
-		return false, fmt.Errorf(
+		return fmt.Errorf(
 			"source %s and sink %s are the same file: a file cannot be its own sink; choose a different sink",
 			op.SrcPath,
 			op.SinkPath,
 		)
 	}
 	// Compute sameDir once; used for the copy guard below and threaded into
-	// validateDirectives and validateNoStrandedRefs to avoid redundant calls.
+	// validateDirectives to avoid a redundant stat.
 	same, err := sameDir(op.SrcPath, op.SinkPath)
 	if err != nil {
-		return false, err
+		return err
 	}
 	// Same-directory copy: the source keeps every selected declaration, so a
 	// sink in the same directory (same package) would gain duplicates and the
 	// package would no longer compile. Copying is only valid into a different
 	// directory (same package name, different package).
 	if !op.Move && same {
-		return false, fmt.Errorf(
+		return fmt.Errorf(
 			"cannot copy within the same directory: source %s and sink %s are in the same package, so the copied declarations would duplicate the originals and the package would no longer compile; use -move to move them, or copy into a different directory",
 			op.SrcPath,
 			op.SinkPath,
@@ -233,52 +235,52 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) (sameD
 	for _, r := range roles {
 		if ast.IsGenerated(r.file) {
 			if r.role == "source" {
-				return false, fmt.Errorf(
+				return fmt.Errorf(
 					"cannot %s declarations out of generated file %s: generated files should be changed at the generator source",
 					op.opVerb(),
 					r.path,
 				)
 			}
-			return false, fmt.Errorf(
+			return fmt.Errorf(
 				"cannot write to generated file %s: generated files should be changed at the generator source",
 				r.path,
 			)
 		}
 		if fileImportsC(r.file) {
 			if r.role == "source" {
-				return false, fmt.Errorf(
+				return fmt.Errorf(
 					"cannot %s declarations out of cgo file %s: import \"C\" and its preamble are file-sensitive",
 					op.opVerb(),
 					r.path,
 				)
 			}
-			return false, fmt.Errorf(
+			return fmt.Errorf(
 				"cannot write to cgo file %s: import \"C\" and its preamble are file-sensitive",
 				r.path,
 			)
 		}
 		if fileHasDotImport(r.file) {
 			if r.role == "source" {
-				return false, fmt.Errorf(
+				return fmt.Errorf(
 					"cannot %s declarations out of %s: source has dot imports, which obscure dependencies; refactor to qualified imports first",
 					op.opVerb(),
 					r.path,
 				)
 			}
-			return false, fmt.Errorf(
+			return fmt.Errorf(
 				"cannot write to %s: sink has dot imports, which obscure dependencies and defeat collision detection; refactor to qualified imports first",
 				r.path,
 			)
 		}
 	}
 	if err := validateDirectives(op, same); err != nil {
-		return false, err
+		return err
 	}
 	if err := validateBuildConstraints(op); err != nil {
-		return false, err
+		return err
 	}
 	if err := validateImportAliases(op, origSink, origSrc); err != nil {
-		return false, err
+		return err
 	}
 	// Collisions: Go package-namespace keys from the appended tail against keys
 	// from the pre-existing head. This prevents writing invalid Go such as a
@@ -292,7 +294,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) (sameD
 	for i := op.OrigSinkDeclCount; i < len(op.SinkFile.Decls); i++ {
 		for _, k := range collisionKeys(op.SinkFile.Decls[i]) {
 			if existing[k] {
-				return false, fmt.Errorf(
+				return fmt.Errorf(
 					"cannot write to %s: declaration %s already exists in sink",
 					op.SinkPath,
 					k,
@@ -300,7 +302,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) (sameD
 			}
 		}
 	}
-	return same, nil
+	return nil
 }
 
 // validateDirectives rejects cross-directory operations on declarations
