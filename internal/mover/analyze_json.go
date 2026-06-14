@@ -56,11 +56,8 @@ type analyzeConstraint struct {
 	End   int      `json:"end,omitempty"`
 }
 
-// analyzeTargetJSON is the JSON counterpart of analyzeTarget.  It shares the
-// same dispatch logic — a directory returns the same UsageError as the
-// Markdown path, and a missing file returns a wrapped os error.  The returned
-// string is 2-space-indented JSON (no trailing newline); callers add "\n" as
-// needed.
+// analyzeTargetJSON is the JSON counterpart of analyzeTarget. The returned
+// string is 2-space-indented JSON with no trailing newline; callers add "\n".
 func analyzeTargetJSON(target string) (string, error) {
 	info, err := os.Stat(filepath.Clean(target))
 	if err != nil {
@@ -89,10 +86,9 @@ func analyzeFileJSON(path string) (string, error) {
 	return string(b), nil
 }
 
-// buildAnalyzeJSON assembles the analyzeJSON struct by projecting the shared
-// declFacts (collectDeclFacts) into the published JSON contract. Sharing the
-// walk with renderAnalysis is what guarantees the Markdown and JSON facts
-// stay identical (ADR-0003 Amendment 1).
+// buildAnalyzeJSON projects the shared declFacts into the published JSON
+// contract. Sharing the walk with renderAnalysis is what guarantees the
+// Markdown and JSON facts stay identical (ADR-0003 Amendment 1).
 func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) analyzeJSON {
 	facts := collectFacts(file)
 	df := collectDeclFacts(fset, file, facts)
@@ -133,14 +129,11 @@ func buildAnalyzeJSON(fset *token.FileSet, fileName string, file *ast.File) anal
 }
 
 // collectConstraints extracts move-blocking constraints in source-category
-// order — iota blocks first, then init functions, then file-level build
-// constraints. It is the single constraint walk both renderers project from:
-// buildAnalyzeJSON returns the slice verbatim, constraintsSection formats it
-// into the Markdown list, so neither can drift from the other.
+// order — iota blocks, then init functions, then file-level build constraints.
+// The single constraint walk both renderers project from, so neither can drift.
 func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint {
 	var out []analyzeConstraint
 
-	// iota const blocks.
 	for _, d := range file.Decls {
 		gd, ok := d.(*ast.GenDecl)
 		if !ok || gd.Tok == token.IMPORT || !isIotaConstBlock(gd) {
@@ -154,7 +147,6 @@ func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint
 		})
 	}
 
-	// init functions.
 	for _, d := range file.Decls {
 		fn, ok := d.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil || fn.Name == nil || fn.Name.Name != "init" {
@@ -185,7 +177,6 @@ func collectConstraints(fset *token.FileSet, file *ast.File) []analyzeConstraint
 // nodeIDs (the form refs emit) so edges resolve correctly; the resulting
 // component members are then mapped back to their declKey strings for output.
 func buildCyclesJSON(decls []declFact) [][]string {
-	// nodeID → declKey, and nodeID list in source order.
 	nodes := make([]string, len(decls))
 	keyForNode := make(map[string]string, len(decls))
 	edges := make(map[string][]string, len(decls))

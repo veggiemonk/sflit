@@ -24,10 +24,8 @@ type renderedFile struct {
 	snap  fileSnapshot
 }
 
-// renderSource prints the (post-applyMove) source AST through goimports. It is
-// called once per split, after every entry's drops are applied to the single
-// shared source AST (move only — a copy never renders the source). The sink is
-// rendered separately by renderSink: each is printed with its own FileSet so
+// renderSource prints the (post-applyMove) source AST through goimports. The
+// sink is rendered separately by renderSink, each with its own FileSet, so
 // go/printer's per-file line-gap heuristics don't bleed across the boundary —
 // that bleed is what made comments from a moved decl land before existing sink
 // decls in the shared-fset prototype.
@@ -39,15 +37,13 @@ func renderSource(op renderOp) ([]byte, error) {
 	return srcBytes, nil
 }
 
-// renderSink prints one sink: the moved-decls segment (op.MovedFile, op.Fset)
-// concatenated after any pre-existing sink content (op.OrigSink, op.SinkFset),
-// with the source's named imports carried in and goimports run. It reads only
-// op's MovedFile/OrigSink/extracted and never the post-move source AST, so a
-// batch caller may render every sink before or after renderSource without
-// ordering hazard (the source mutation touches neither MovedFile nor OrigSink).
-//
-// When op.SinkIsNew and op.Header is non-empty, a one-line file comment
-// (`// <header>`) is prepended before the package clause.
+// renderSink prints one sink: the moved-decls segment concatenated after any
+// pre-existing sink content, with the source's named imports carried in and
+// goimports run. It reads only op's MovedFile/OrigSink/extracted and never the
+// post-move source AST, so a batch caller may render every sink before or after
+// renderSource without ordering hazard (the source mutation touches neither
+// MovedFile nor OrigSink). When op.SinkIsNew and op.Header is non-empty, a
+// one-line file comment (`// <header>`) is prepended before the package clause.
 func renderSink(op renderOp) ([]byte, error) {
 	movedBytes, err := printNode(op.Fset, op.MovedFile)
 	if err != nil {
@@ -94,9 +90,9 @@ func renderSink(op renderOp) ([]byte, error) {
 	return sinkBytes, nil
 }
 
-// injectFileHeader prepends `// <header>\n\n` before the `package` clause in
-// the rendered bytes. If no package clause is found the bytes are returned
-// unchanged (defensive; printNode always emits one for a valid *ast.File).
+// injectFileHeader prepends `// <header>\n\n` before the `package` clause. If
+// no package clause is found the bytes are returned unchanged (defensive;
+// printNode always emits one for a valid *ast.File).
 func injectFileHeader(header string, b []byte) []byte {
 	found := bytes.Contains(b, []byte("package "))
 	if !found {
@@ -200,10 +196,10 @@ func printNode(fset *token.FileSet, file *ast.File) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// stripPackageClause removes the leading `package X` line from a printed
-// Go file. The moved-decls segment is rendered as a standalone *ast.File
-// to preserve its associated comments; when concatenated after an
-// existing sink, the duplicate package clause must be stripped.
+// stripPackageClause removes the leading `package X` line from a printed Go
+// file (the moved-decls segment is rendered as a standalone *ast.File to
+// preserve its comments; concatenated after an existing sink, the duplicate
+// package clause must go).
 //
 // printNode always emits a `package X\n` clause for a valid *ast.File, so a
 // missing clause or a clause with no terminating newline is an impossible

@@ -76,8 +76,7 @@ func usageError(err error) error {
 	return UsageError{Err: err}
 }
 
-// Validate checks that the Config is well-formed and returns an error describing
-// the first problem found, or nil if the config is valid.
+// Validate reports the first problem with the Config, or nil if it is well-formed.
 func (c Config) Validate() error {
 	if c.Source == "" {
 		return usageError(errors.New("missing -source flag"))

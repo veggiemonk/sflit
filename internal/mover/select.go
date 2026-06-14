@@ -16,9 +16,8 @@ type match struct {
 }
 
 // specOrigin points back into the source AST for a synthetic match: the
-// group GenDecl in file.Decls and the spec inside it that the synthetic
-// was narrowed from. Names lists the matched name indices when only some
-// names of a multi-name ValueSpec matched; nil means the whole spec moves.
+// group GenDecl and the spec it was narrowed from. Names lists matched name
+// indices for a partial multi-name ValueSpec; nil means the whole spec moves.
 type specOrigin struct {
 	Decl  *ast.GenDecl
 	Spec  ast.Spec
@@ -57,7 +56,6 @@ func selectDecls(file *ast.File, cfg Config) ([]match, error) {
 			isMethod := x.Recv != nil
 			switch {
 			case cfg.Receiver == "" && re != nil:
-				// regex-only: match funcs AND methods by name.
 				if re.MatchString(x.Name.Name) {
 					if err := rejectInitSplit(x); err != nil {
 						return nil, err
@@ -65,12 +63,10 @@ func selectDecls(file *ast.File, cfg Config) ([]match, error) {
 					out = append(out, match{Decl: x})
 				}
 			case cfg.Receiver != "" && re == nil:
-				// receiver-only: every method of that receiver.
 				if isMethod && receiverBaseName(x.Recv.List[0].Type) == cfg.Receiver {
 					out = append(out, match{Decl: x})
 				}
 			case cfg.Receiver != "" && re != nil:
-				// receiver + regex: matching methods only.
 				if isMethod && receiverBaseName(x.Recv.List[0].Type) == cfg.Receiver &&
 					re.MatchString(x.Name.Name) {
 					out = append(out, match{Decl: x})
@@ -100,10 +96,10 @@ func rejectInitSplit(fn *ast.FuncDecl) error {
 }
 
 // selectGenDecl picks specs from a type/var/const GenDecl according to cfg.
-// Returns a []match. Grouped decls with partial matches are narrowed: synthetic
-// single-spec GenDecls are emitted for the sink, each carrying a specOrigin
-// so the move-time splice can drop the spec from the source group after
-// validation (renderOp.applyMove). The source AST is never mutated here.
+// Partial matches in a grouped decl are narrowed into synthetic single-spec
+// GenDecls carrying a specOrigin; the source splice is deferred to
+// renderOp.applyMove (move only, after validation). The source AST is never
+// mutated here.
 func selectGenDecl(gd *ast.GenDecl, cfg Config, re *regexp.Regexp) ([]match, error) {
 	switch gd.Tok {
 	case token.TYPE:
@@ -118,10 +114,9 @@ func selectGenDecl(gd *ast.GenDecl, cfg Config, re *regexp.Regexp) ([]match, err
 	return nil, nil
 }
 
-// selectTypeSpecs handles `type (...)` groups. Two paths:
-//   - receiver-only: pick TypeSpec whose name == cfg.Receiver (existing
-//     behaviour, preserves the "type T and its methods" bundle).
-//   - regex-only: pick every TypeSpec whose name matches cfg.Regex.
+// selectTypeSpecs picks TypeSpecs from a `type (...)` group: receiver-only
+// picks the spec named cfg.Receiver (preserving the "type T and its methods"
+// bundle); regex-only picks every spec whose name matches.
 func selectTypeSpecs(gd *ast.GenDecl, cfg Config, re *regexp.Regexp) []match {
 	var out []match
 	matchIdx := make([]int, 0, len(gd.Specs))
@@ -148,13 +143,9 @@ func selectTypeSpecs(gd *ast.GenDecl, cfg Config, re *regexp.Regexp) []match {
 		return nil
 	}
 	if len(matchIdx) == len(gd.Specs) {
-		// All specs match → move the whole group decl.
 		out = append(out, match{Decl: gd})
 		return out
 	}
-	// Partial match → narrow. Build synthetics for matched specs; the
-	// source group stays untouched and the splice is deferred to
-	// renderOp.applyMove via Origin.
 	for _, i := range matchIdx {
 		s := gd.Specs[i]
 		syn := syntheticGenDecl(gd, s)
@@ -167,19 +158,11 @@ func selectTypeSpecs(gd *ast.GenDecl, cfg Config, re *regexp.Regexp) []match {
 	return out
 }
 
-// selectValueSpecs picks ValueSpecs from a var/const block whose names
-// match the regex. Grouped declarations are narrowed spec-by-spec; a
-// ValueSpec declaring multiple names (e.g. `var a, b = 1, 2`) is narrowed
-// name-by-name into synthetic single-name specs. Three outcomes per
-// GenDecl:
-//  1. no names match → return nil;
-//  2. every spec+name matches → return the whole gd as a single match
-//     so renderOp.applyMove strips it from the source entirely on move;
-//  3. partial match → emit synthetic per-name/per-spec matches, each
-//     carrying a specOrigin describing the move-time splice.
-//
-// The source AST is never mutated here; mutation is deferred to
-// renderOp.applyMove, after validation, and only on move.
+// selectValueSpecs picks ValueSpecs from a var/const block whose names match
+// the regex, narrowing grouped declarations spec-by-spec and multi-name specs
+// (e.g. `var a, b = 1, 2`) name-by-name into synthetic single-name specs. The
+// source AST is never mutated here; mutation is deferred to renderOp.applyMove,
+// after validation, and only on move.
 func selectValueSpecs(gd *ast.GenDecl, re *regexp.Regexp) ([]match, error) {
 	// The guards below apply in both copy and move mode: they protect the
 	// sink's validity (a partially copied implicit spec renders as invalid
@@ -235,7 +218,6 @@ func selectValueSpecs(gd *ast.GenDecl, re *regexp.Regexp) ([]match, error) {
 	var out []match
 	for _, pm := range per {
 		if pm.spec == nil || len(pm.names) == 0 {
-			// Non-ValueSpec or untouched ValueSpec — nothing to take.
 			continue
 		}
 		if pm.fullyIn {

@@ -628,7 +628,6 @@ func TestCanonicalLockOrderCaseFolded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Both sequences must have the same length.
 	if len(order1) != len(order2) {
 		t.Fatalf("different lengths: %v vs %v", order1, order2)
 	}

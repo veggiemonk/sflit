@@ -34,14 +34,10 @@ import (
 	"strings"
 )
 
-// analyzeArg recognises the -analyze invocation in args[0], in both -analyze
-// and --analyze spellings. For Go's equals form (-analyze=target) it returns
-// the value as eqTarget; for the space form it returns eqTarget="" and the
-// trailing tokens as rest, leaving the caller to separate the positional
-// target from the optional -json flag. ok reports whether args[0] is an
-// analyze flag at all. Done here, before flag parsing, because the equals form
-// would otherwise reach the move-mode flag set as an undefined flag and dump
-// the wrong help.
+// analyzeArg recognises the -analyze invocation in args[0] (-analyze and
+// --analyze, equals and space forms). Done before flag parsing because the
+// equals form would otherwise reach the move-mode flag set as an undefined
+// flag and dump the wrong help.
 func analyzeArg(args []string) (eqTarget string, rest []string, ok bool) {
 	if len(args) == 0 {
 		return "", nil, false
@@ -63,9 +59,8 @@ func analyzeArg(args []string) (eqTarget string, rest []string, ok bool) {
 	return "", nil, false
 }
 
-// analyzeTarget dispatches an -analyze target to single-file mode. A
-// directory (package mode) is a documented-but-unimplemented shape and is
-// reported as a usage error rather than silently treated as a file.
+// analyzeTarget dispatches an -analyze target to single-file mode. A directory
+// (package mode) is reported as a usage error, not silently treated as a file.
 func analyzeTarget(target string) (string, error) {
 	info, err := os.Stat(filepath.Clean(target))
 	if err != nil {
@@ -81,8 +76,8 @@ func analyzeTarget(target string) (string, error) {
 }
 
 // analyzeFile parses path and renders its structural map. parseGoFile keeps
-// object resolution on (parse.go), which refsOf relies on to resolve idents
-// to the file's top-level declarations.
+// object resolution on, which refsOf relies on to resolve idents to the file's
+// top-level declarations.
 func analyzeFile(path string) (string, error) {
 	fset, file, _, err := parseGoFile(path)
 	if err != nil {
@@ -92,15 +87,12 @@ func analyzeFile(path string) (string, error) {
 }
 
 // declFact is the single neutral declaration record both -analyze renderers
-// project from: one per func/method, one per type spec, and one per declared
-// name of a value spec (so the fact set is 1:1 with the declKeys/selector
-// vocabulary). It carries the union of what the Markdown map and the JSON
-// builder each need, so neither re-walks file.Decls and the two cannot drift
-// in their facts (ADR-0003 Amendment 1). nodeID is the collision-key form
-// (bare name, or Recv.Method for methods) and is the load-bearing join key:
-// it is the refs/cycle node identity and round-trips to the -plan/-move
-// selector. sig is the Markdown-only displayed signature; iotaGroup is the
-// Markdown-only const-block grouping (JSON surfaces iota under Constraints).
+// project from (one per func/method, type spec, and declared value name, so
+// the fact set is 1:1 with the declKeys/selector vocabulary), so neither
+// re-walks file.Decls and the two cannot drift in their facts (ADR-0003
+// Amendment 1). nodeID is the load-bearing join key: the collision-key form
+// (bare name, or Recv.Method for methods), the refs/cycle node identity, and
+// the round-trip to the -plan/-move selector.
 type declFact struct {
 	nodeID    string
 	kind      string // "func", "method", "type", "var", or "const"
@@ -115,9 +107,8 @@ type declFact struct {
 	exported  bool
 }
 
-// key returns the declKey / -plan selector string for this fact. Funcs and
-// methods key on the bare nodeID; type/var/const carry their keyword prefix
-// (the form the published JSON contract and the selector vocabulary use).
+// key returns the declKey / -plan selector string for this fact: funcs and
+// methods key on the bare nodeID; type/var/const carry their keyword prefix.
 func (f *declFact) key() string {
 	switch f.kind {
 	case "type", "var", "const":
@@ -128,9 +119,7 @@ func (f *declFact) key() string {
 }
 
 // declFacts is the output of the shared declaration walk: the source-order
-// fact slice plus the receiver bookkeeping (recvOrder preserves first-
-// appearance order for the Markdown Receivers section; methodsByRecv maps a
-// receiver type to its methods in source order, used by both renderers).
+// fact slice plus the receiver bookkeeping.
 type declFacts struct {
 	methodsByRecv map[string][]string
 	decls         []declFact
@@ -204,7 +193,7 @@ func refsOf(node ast.Node, c refCtx) []string {
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.SelectorExpr:
-			// Receiver-self method call (a.method): resolved syntactically.
+			// Receiver-self method call (a.method), resolved syntactically.
 			// Descent continues — base/sel idents carry no top-level Obj, so
 			// they are not double-counted as bare refs below.
 			if c.recvVar != "" {
@@ -247,13 +236,11 @@ func usesOf(node ast.Node, importLocals map[string]bool) []string {
 	return out
 }
 
-// collectDeclFacts is the single declaration walk both renderers share. It
-// traverses file.Decls in source order — emitting one declFact per
-// func/method, type spec, and declared value name — and threads the receiver
-// bookkeeping the Receivers section needs. renderAnalysis projects the facts
-// to Markdown; buildAnalyzeJSON projects them to the JSON contract. Keeping
-// this the only walk is what makes ADR-0003 Amendment 1 ("the two outputs
-// cannot drift in their facts") an invariant rather than a copy-paste promise.
+// collectDeclFacts is the single declaration walk both renderers share,
+// emitting one declFact per func/method, type spec, and declared value name in
+// source order. Keeping this the only walk is what makes ADR-0003 Amendment 1
+// ("the two outputs cannot drift in their facts") an invariant rather than a
+// copy-paste promise.
 func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) declFacts {
 	var decls []declFact
 	var recvOrder []string
@@ -379,8 +366,7 @@ func collectDeclFacts(fset *token.FileSet, file *ast.File, facts fileFacts) decl
 	return declFacts{decls: decls, recvOrder: recvOrder, methodsByRecv: methodsByRecv}
 }
 
-// renderAnalysis assembles the full Markdown map for one file by projecting
-// the shared declFacts to text.
+// renderAnalysis assembles the Markdown map for one file from the shared declFacts.
 func renderAnalysis(fset *token.FileSet, fileName string, file *ast.File) string {
 	facts := collectFacts(file)
 	df := collectDeclFacts(fset, file, facts)
@@ -459,10 +445,9 @@ func receiversSection(recvOrder []string, methodsByRecv map[string][]string) str
 	return b.String()
 }
 
-// constraintsSection projects the shared []analyzeConstraint (collected once
-// by collectConstraints) into the Markdown move-blocking list. The neutral
-// fact slice is the same one buildAnalyzeJSON emits as JSON, so the two cannot
-// disagree on which constraints exist.
+// constraintsSection projects the shared []analyzeConstraint into the Markdown
+// move-blocking list — the same slice buildAnalyzeJSON emits, so the two
+// cannot disagree on which constraints exist.
 func constraintsSection(cs []analyzeConstraint) string {
 	var entries []string
 	for i := range cs {
@@ -590,8 +575,7 @@ func typeParamsString(fset *token.FileSet, tp *ast.FieldList) string {
 
 // receiverString renders a method receiver type for display: the base type
 // with its type arguments preserved (Repo[T]) but the pointer star and
-// receiver variable dropped, matching the receiver-base key vocabulary while
-// keeping any type parameters in scope for the signature.
+// receiver variable dropped. Type parameters are kept in scope for the signature.
 func receiverString(fset *token.FileSet, expr ast.Expr) string {
 	switch t := expr.(type) {
 	case *ast.StarExpr:
@@ -635,10 +619,8 @@ func oneLine(s string) string {
 }
 
 // genDeclValueNames returns every non-blank declared name across a value
-// GenDecl's specs, in source order — the package-namespace collision keys of a
-// const/var block. Routed through collisionKeys so the blank-skipping
-// value-name walk lives once (specNameKeys); callers pass only iota const
-// blocks, which hold ValueSpecs exclusively.
+// GenDecl's specs, in source order. Routed through collisionKeys so the
+// blank-skipping value-name walk lives once.
 func genDeclValueNames(gd *ast.GenDecl) []string {
 	return collisionKeys(gd)
 }

@@ -16,18 +16,15 @@ import (
 
 // entryErrFunc attributes a per-entry error to its 0-based index and sink.
 // Batch passes planEntryErr (prefixes "plan entry N (sink …)"); single-shot
-// passes rawEntryErr, whose errors carry no plan vocabulary.
+// passes rawEntryErr, which adds no plan vocabulary.
 type entryErrFunc func(i int, sink string, err error) error
 
-// rawEntryErr returns the error unchanged: a single-shot run has no plan, so
-// its errors must not gain "plan entry N (sink …)" attribution.
+// rawEntryErr returns the error unchanged (single-shot runs carry no plan attribution).
 func rawEntryErr(_ int, _ string, err error) error { return err }
 
-// splitInput is one entry's pre-selection input: where its declarations go
-// (sink), how to select them (selector — a closure over selectDecls or
-// selectByKeys, so runSplit stays agnostic to the selection vocabulary), the
-// selection summary for the "no declarations matched" message, and the
-// optional new-sink header. Single-shot builds one; a plan builds N.
+// splitInput is one entry's pre-selection input. selector is a closure over
+// selectDecls or selectByKeys, so runSplit stays agnostic to the selection
+// vocabulary. Single-shot builds one; a plan builds N.
 type splitInput struct {
 	selector  func(*ast.File) ([]match, error)
 	sink      string
@@ -35,9 +32,7 @@ type splitInput struct {
 	selection string
 }
 
-// splitOutcome is the mode-neutral result of the pipeline: the source, the
-// move flag, how many declarations remain in the source, one result per entry
-// (sink + matched keys, in input order), and the attempt count. Run maps it to
+// splitOutcome is the mode-neutral result of the pipeline. Run maps it to
 // [Result] (N=1), runPlan to [PlanResult] (N).
 type splitOutcome struct {
 	source                string
@@ -49,7 +44,7 @@ type splitOutcome struct {
 
 // result maps the outcome to the single-shot [Result] (entry 0 is the one
 // sink). Attempts is carried even on the error path, where the outcome is zero
-// but for its attempt count, exactly as the pre-collapse Run.
+// but for its attempt count.
 func (out splitOutcome) result() Result {
 	r := Result{
 		Source:                out.source,
@@ -75,12 +70,10 @@ func (out splitOutcome) planResult() PlanResult {
 	}
 }
 
-// runSplitWithRetry runs runSplit, re-running the whole pipeline on a
-// commit-time conflict up to the retry bound — the optimistic-transaction
-// contract shared by single-shot and batch (ADR-0001 §retry, ADR-0002
-// §"Commit and retry"). retries<=0 uses the default; the conflict surface
-// spans all N+1 pre-images, so a sibling write to any participating file
-// retries the entire split.
+// runSplitWithRetry re-runs the whole pipeline on a commit-time conflict up to
+// the retry bound (ADR-0001 §retry, ADR-0002 §"Commit and retry"). retries<=0
+// uses the default; the conflict surface spans all N+1 pre-images, so a sibling
+// write to any participating file retries the entire split.
 func runSplitWithRetry(
 	source string,
 	move bool,
@@ -111,12 +104,9 @@ func runSplitWithRetry(
 }
 
 // runSplit is one optimistic attempt of the move/copy pipeline, shared by
-// single-shot (N=1) and batch (N): parse the source once, resolve every
-// entry's selection against that one AST, validate each entry structurally
-// plus the cross-entry disjointness and stranded-ref checks, then — only after
-// ALL validation passes — apply every move to the source in one classifyTravel
-// pass, render one source + N sinks, and commit all N+1 files as one atom. A
-// validation failure leaves nothing written and the source AST untouched.
+// single-shot (N=1) and batch (N). Only after ALL validation passes does it
+// mutate: a validation failure leaves nothing written and the source AST
+// untouched.
 //
 // Copy never mutates or renders the source (it is verify-only at commit), so
 // only sinks are rendered. When dryRun is true, hookBeforeCommit and the
@@ -169,9 +159,6 @@ func runSplit(
 	}
 	log.Info("validation passed")
 
-	// All validation passed: now mutate. Apply every entry's drops to the one
-	// source AST in a single classifyTravel pass (move only); copy leaves the
-	// source intact and is never rendered (verify-only at commit).
 	srcRendered := renderedFile{snap: srcSnap}
 	if move {
 		total := 0

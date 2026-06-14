@@ -107,7 +107,6 @@ func TestParse_ObjectResolutionEnabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Find the call to helper() inside Foo and check Obj is set.
 	fn := file.Decls[1].(*ast.FuncDecl) // Foo
 	call := fn.Body.List[0].(*ast.ExprStmt).X.(*ast.CallExpr)
 	id := call.Fun.(*ast.Ident)

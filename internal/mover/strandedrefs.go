@@ -28,12 +28,10 @@ import (
 // dirIdentity returns a stable key for the directory of path: pathFoldKey
 // canonicalizes the longest existing ancestor (symlink-resolved) and folds the
 // not-yet-created remainder (case and Unicode normalization). Two paths share a
-// destination package iff their identities are equal. The source directory
-// always exists and resolves; multiple new sinks in one new directory group
-// together — and, because the remainder is folded, two aliased spellings of one
-// new package directory (case, e.g. new/ vs New/, or NFC/NFD of an accented
-// name) now group as ONE destination, so a legitimate cross-reference between
-// two such sinks is no longer falsely flagged stranded.
+// destination package iff their identities are equal. Folding the remainder is
+// what makes two aliased spellings of one new package directory (e.g. new/ vs
+// New/) group as ONE destination, so a cross-reference between two such sinks
+// is not falsely flagged stranded.
 func dirIdentity(path string) string {
 	return pathFoldKey(filepath.Dir(filepath.Clean(path)))
 }
@@ -41,20 +39,17 @@ func dirIdentity(path string) string {
 // validateStrandedRefs rejects splits that would tear package-internal
 // references across destination packages. It assigns every top-level
 // declaration a destination directory (the source dir, or the sink dir of the
-// entry that moves it), then checks both directions. A single-shot run is the
-// N=1 case (one entry); a batch run passes its N entries. e.Decl is the
-// synthetic narrowed node for a partial spec, so narrowing is handled by
-// construction.
+// entry that moves it), then checks both directions. Single-shot is the N=1
+// case. e.Decl is the synthetic narrowed node for a partial spec, so narrowing
+// is handled by construction.
 //
-// attrib attributes a forward (per-entry) error to its index and sink:
-// planEntryErr for batch, identity for single-shot (whose errors carry no plan
-// vocabulary). The reverse error is source-level and never attributed.
+// attrib attributes a forward (per-entry) error to its index and sink. The
+// reverse error is source-level and never attributed.
 func validateStrandedRefs(src *ast.File, srcPath string, move bool, entries []splitEntry, attrib entryErrFunc) error {
 	pd := buildPlanDest(src, srcPath, entries)
 
 	// Forward (both modes): a declaration moved to dir d must not reference a
-	// top-level name whose destination differs from d — the sink would not
-	// compile.
+	// top-level name whose destination differs from d.
 	for i := range entries {
 		ent := &entries[i]
 		homeDir := pd.entryDirs[i]
@@ -137,8 +132,7 @@ func strandedReverseErr(srcPath string, keys, away []string) error {
 
 // planDest maps each top-level declaration (and each narrowed value-spec name)
 // to the directory identity it ends up in after the split applies. Everything
-// defaults to the source directory; an entry overrides its selection to the
-// entry's sink directory.
+// defaults to the source directory; an entry overrides its selection.
 type planDest struct {
 	declDest  map[any]string                       // FuncDecl or spec node -> dir identity
 	nameDest  map[*ast.ValueSpec]map[string]string // narrowed name -> dir identity
@@ -235,15 +229,13 @@ func joinKeys(keys []string) string {
 	return strings.Join(keys, ", ")
 }
 
-// fieldNameKeys returns the bare-ident composite-literal keys under n that
-// are struct field names, not expressions: the parser resolves T{helper: 1}
-// keys against file scope (go.dev/issue/45160), so without skipping them the
-// reference walk sees phantom references to same-file top-level names. Keys
-// of map and array literals ARE expressions and are not collected. A
-// literal's kind is judged syntactically, chasing file-local type
-// declarations; types this file cannot resolve (imported, sibling-file) are
-// treated as structs — phantom rejections are the worse failure here, and
-// an unjudgeable map key joins the documented file-local blind spots.
+// fieldNameKeys returns the bare-ident composite-literal keys under n that are
+// struct field names, not expressions: the parser resolves T{helper: 1} keys
+// against file scope (go.dev/issue/45160), so without skipping them the
+// reference walk sees phantom references to same-file top-level names. Map and
+// array literal keys ARE expressions and are not collected. Literal kind is
+// judged syntactically; a type this file cannot resolve is treated as a struct
+// (a phantom rejection is the worse failure here).
 func fieldNameKeys(n ast.Node) map[*ast.Ident]bool {
 	skip := make(map[*ast.Ident]bool)
 	ast.Inspect(n, func(node ast.Node) bool {

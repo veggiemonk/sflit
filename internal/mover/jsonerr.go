@@ -16,11 +16,9 @@ import (
 )
 
 // jsonError is the structured failure emitted on a failed -json run. The field
-// names and the kind taxonomy are the published contract (documented in
-// help.go / schema.go and golden-pinned). Attempts mirrors
-// [Result.Attempts]/[PlanResult.Attempts] — how many pipeline attempts ran
-// before giving up — so a "conflict" failure reports the retry count it
-// exhausted (0 when the run never started, e.g. a usage error).
+// names and the kind taxonomy are the published contract (golden-pinned).
+// Attempts mirrors [Result.Attempts]/[PlanResult.Attempts]: how many pipeline
+// attempts ran before giving up (0 when the run never started, e.g. a usage error).
 type jsonError struct {
 	Error    string `json:"error"`
 	Kind     string `json:"kind"`
@@ -54,18 +52,16 @@ func errorKind(err error) string {
 }
 
 // encodeJSONIndent writes v to w as the 2-space-indented JSON the -json
-// contract uses — the success [Result]/[PlanResult] payloads and the jsonError
-// object share one shape. The encode error is returned, never swallowed, so a
-// broken stdout pipe surfaces instead of passing as success.
+// contract uses. The encode error is returned, never swallowed, so a broken
+// stdout pipe surfaces instead of passing as success.
 func encodeJSONIndent(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }
 
-// encodeJSONError writes the JSON error object for a failed -json run to w with
-// the same indentation as the success payload. The returned error lets the
-// caller fall back to stderr when stdout is unwritable.
+// encodeJSONError writes the JSON error object for a failed -json run to w. The
+// returned error lets the caller fall back to stderr when stdout is unwritable.
 func encodeJSONError(w io.Writer, err error, attempts int) error {
 	return encodeJSONIndent(w, jsonError{
 		Error:    err.Error(),

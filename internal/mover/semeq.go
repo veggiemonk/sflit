@@ -88,9 +88,9 @@ func SemEqual(before, after []string) error {
 	return fmt.Errorf("semantic mismatch:\n%s", strings.Join(diffs, "\n"))
 }
 
-// collectUnits parses each source and returns the package name plus a
-// multiset of normalized declaration texts keyed by declKeys-style name
-// keys. Texts per key are sorted so multisets compare positionally.
+// collectUnits parses each source and returns the package name plus a multiset
+// of normalized declaration texts keyed by declKeys-style name keys. Texts per
+// key are sorted so multisets compare positionally.
 func collectUnits(srcs []string) (string, map[string][]string, error) {
 	units := make(map[string][]string)
 	pkg := ""

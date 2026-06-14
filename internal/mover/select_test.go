@@ -153,7 +153,6 @@ func (m MyStruct) Foo() {}
 		t.Fatal(err)
 	}
 	got := matchNames(ms)
-	// Want: "type MyStruct", "Foo" — NOT "type Helper"
 	want := map[string]bool{"type MyStruct": true, "Foo": true}
 	if len(got) != len(want) {
 		t.Fatalf("got %v want keys %v", got, want)
@@ -193,7 +192,6 @@ func (r *R[T]) C() {}
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Expect: type R, A, B, C (4 matches)
 	got := matchNames(ms)
 	if len(got) != 4 {
 		t.Fatalf("want 4 matches, got %v", got)

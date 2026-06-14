@@ -8,22 +8,14 @@ import (
 
 // renderOp holds the inputs of one split operation, ready to render.
 //
-// SrcFile is the source AST exactly as parsed. buildRenderOp never mutates it;
-// on move, matched decls/specs and travelling comments are spliced out by
-// [renderOp.applyMove], which Run calls only after validateRenderOp succeeds — a
-// validation failure therefore leaves the parsed source untouched, and a
-// copy never mutates the source at all. SrcFile is rendered through Fset.
+// SrcFile is the source AST exactly as parsed; [renderOp.applyMove] is the only
+// thing that mutates it, and Run calls it only after validateRenderOp succeeds,
+// so a validation failure leaves the parsed source untouched.
 //
-// MovedFile is a synthetic *ast.File containing only the extracted decls
-// and the comment groups travelling with them. It is rendered through Fset
-// (matching the source). The package clause is stripped during rendering
-// when the sink already exists, so the moved decls append cleanly after
-// OrigSink's content.
-//
-// OrigSink is the sink AST as parsed from disk (nil when SinkIsNew). It
-// keeps its own SinkFset because go/printer's line-gap heuristics are
-// per-file: rendering OrigSink and MovedFile through different FileSets
-// avoids the cross-file misordering that arises when both share one fset.
+// OrigSink (the sink AST as parsed from disk, nil when SinkIsNew) keeps its own
+// SinkFset because go/printer's line-gap heuristics are per-file: rendering
+// OrigSink and MovedFile through different FileSets avoids the cross-file
+// misordering that arises when both share one fset.
 type renderOp struct {
 	Fset              *token.FileSet
 	SinkFset          *token.FileSet
@@ -115,18 +107,9 @@ func (p renderOp) opVerb() string {
 	return "copy"
 }
 
-// applyMove commits the move to the source AST. It is the only place in
-// the pipeline that mutates the parsed source:
-//
-//   - whole matched decls are removed from SrcFile.Decls;
-//   - synthetic matches are spliced out of their origin group: the spec is
-//     dropped, or — for a partially matched multi-name ValueSpec — only the
-//     matched names (and their 1:1 values) are trimmed;
-//   - comment groups travelling to the sink are removed from
-//     SrcFile.Comments so they never print twice.
-//
-// No-op on copy: the sink still receives the synthetic split-out specs,
-// but the source AST handed to rendering keeps everything. Run calls
+// applyMove commits the move to the source AST: the only place in the pipeline
+// that mutates the parsed source. No-op on copy (the sink still receives the
+// synthetic split-out specs, but the source AST keeps everything). Run calls
 // applyMove after validateRenderOp, so a validation failure leaves the parsed
 // source untouched.
 func (p *renderOp) applyMove() {
@@ -173,17 +156,10 @@ func (p *renderOp) applyMove() {
 
 // travelClass is the one classification of p.extracted: which whole decls,
 // whole specs, and narrowed ValueSpec name-indices travel with the selection.
-// Both [renderOp.applyMove] (source-AST mutation) and buildPlanDest (the
-// destination-directory map [validateStrandedRefs] walks) derive their views
-// from a single classifyTravel pass, so the e.Origin/o.Names switch lives in
-// exactly one place. Indices — not names — are the canonical narrowed key,
-// because applyMove's trimValueSpec aligns ValueSpec.Values to Names by
-// position; names are cheap to derive (vs.Names[j].Name) for the reference walk.
-//
-// comments is the set of comment groups travelling with the selection;
-// applyMove removes them from SrcFile.Comments so they never print twice.
-// It is collected in the same pass — everything derived from p.extracted is
-// classified here exactly once.
+// Both [renderOp.applyMove] and buildPlanDest derive their views from a single
+// classifyTravel pass, so the e.Origin/o.Names switch lives in exactly one
+// place. Indices — not names — are the canonical narrowed key, because
+// applyMove's trimValueSpec aligns ValueSpec.Values to Names by position.
 type travelClass struct {
 	decls    map[ast.Decl]bool               // e.Origin == nil: whole decl travels
 	specs    map[ast.Spec]bool               // e.Origin.Names == nil: whole spec travels

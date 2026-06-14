@@ -380,7 +380,6 @@ func Other() {}
 	if err != nil {
 		t.Fatalf("runPlanDryRun: %v", err)
 	}
-	// Matched declarations must be populated.
 	if len(res.Splits) != 2 {
 		t.Fatalf("splits len = %d, want 2", len(res.Splits))
 	}
@@ -611,11 +610,9 @@ func TestPlanSplit_HeaderNewSink(t *testing.T) {
 	}
 
 	got := planRead(t, dir, "foo.go")
-	// Must start with the header comment followed eventually by package.
 	if !bytes.HasPrefix([]byte(got), []byte("// foo.go — owns Foo\n")) {
 		t.Errorf("foo.go does not start with header comment:\n%s", got)
 	}
-	// The package clause must follow the header (with a blank line).
 	if !strings.Contains(got, "// foo.go — owns Foo\n\npackage") {
 		t.Errorf("foo.go: expected header comment then blank line then package, got:\n%s", got)
 	}
@@ -626,7 +623,6 @@ func TestPlanSplit_HeaderNewSink(t *testing.T) {
 func TestPlanSplit_HeaderExistingSinkIgnored(t *testing.T) {
 	dir := t.TempDir()
 	planWrite(t, dir, "big.go", headerSrc)
-	// Pre-create the sink with some content.
 	planWrite(t, dir, "foo.go", "package p\n\nvar X = 1\n")
 	t.Chdir(dir)
 
@@ -647,7 +643,6 @@ func TestPlanSplit_HeaderExistingSinkIgnored(t *testing.T) {
 	if strings.Contains(got, "should not appear") {
 		t.Errorf("header was injected into existing sink:\n%s", got)
 	}
-	// The pre-existing var must still be there.
 	if !strings.Contains(got, "var X = 1") {
 		t.Errorf("existing content lost:\n%s", got)
 	}

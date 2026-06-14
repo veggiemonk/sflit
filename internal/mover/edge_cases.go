@@ -43,19 +43,16 @@ func buildConstraintLinesFromAST(file *ast.File) []string {
 }
 
 // filenameImpliedConstraints returns the build constraints a Go filename
-// implies through its _GOOS / _GOARCH / _test suffixes — the constraints Go's
-// build system derives from the name alone, with no //go:build line. The
-// returned tokens are sorted so two filenames compare as sets.
-//
-// It mirrors go/build's goodOSArchFile filename grammar (name_GOOS,
-// name_GOARCH, name_GOOS_GOARCH, each optionally _test), matching the trailing
-// components against the known OS/arch tables below. validateBuildConstraints
-// uses it to reject moving a file-name-constrained declaration into a sink
-// whose name implies a different constraint set — a hole the //go:build-line
-// check alone misses, since the sink cannot be renamed to carry the suffix.
+// implies through its _GOOS / _GOARCH / _test suffixes, derived from the name
+// alone with no //go:build line. It mirrors go/build's goodOSArchFile grammar;
+// the returned tokens are sorted so two filenames compare as sets.
+// validateBuildConstraints uses it to reject moving a file-name-constrained
+// declaration into a sink whose name implies a different constraint set — a
+// hole the //go:build-line check alone misses, since the sink cannot be renamed
+// to carry the suffix.
 func filenameImpliedConstraints(path string) []string {
 	name := filepath.Base(path)
-	name, _, _ = strings.Cut(name, ".") // drop .go (and anything after the first dot)
+	name, _, _ = strings.Cut(name, ".")
 	parts := strings.Split(name, "_")
 	var tags []string
 	if n := len(parts); n > 0 && parts[n-1] == "test" {

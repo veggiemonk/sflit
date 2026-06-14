@@ -280,7 +280,6 @@ func TestAnalyzeJSON_WriteGo(t *testing.T) {
 		t.Fatalf("json.Unmarshal: %v\nraw:\n%s", err, raw)
 	}
 
-	// Package must be "mover".
 	if got.Package != "mover" {
 		t.Errorf("package = %q, want %q", got.Package, "mover")
 	}
@@ -289,7 +288,6 @@ func TestAnalyzeJSON_WriteGo(t *testing.T) {
 	if len(got.Declarations) != 10 {
 		t.Errorf("declaration count = %d, want 10", len(got.Declarations))
 	}
-	// Verify a known method: commit.lockAll.
 	var lockAll *analyzeDecl
 	for i := range got.Declarations {
 		if got.Declarations[i].Key == "commit.lockAll" {
@@ -306,7 +304,6 @@ func TestAnalyzeJSON_WriteGo(t *testing.T) {
 	if lockAll.Receiver != "commit" {
 		t.Errorf("commit.lockAll receiver = %q, want %q", lockAll.Receiver, "commit")
 	}
-	// refs must include canonicalLockOrder and commit.lockSnaps.
 	if !containsStr(lockAll.Refs, "canonicalLockOrder") {
 		t.Errorf("commit.lockAll refs missing canonicalLockOrder; refs: %v", lockAll.Refs)
 	}

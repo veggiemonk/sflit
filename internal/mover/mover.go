@@ -73,8 +73,6 @@ func Run(cfg Config) (Result, error) {
 		selection: selectionSummary(cfg),
 		selector:  func(f *ast.File) ([]match, error) { return selectDecls(f, cfg) },
 	}
-	// result() carries Attempts even on the error path (out is otherwise zero),
-	// matching the pre-collapse Run.
 	out, err := runSplitWithRetry(
 		cfg.Source,
 		cfg.Move,
@@ -87,9 +85,8 @@ func Run(cfg Config) (Result, error) {
 	return out.result(), err
 }
 
-// countNonImportDecls returns the number of declarations that are not import
-// blocks. Import GenDecls are managed by goimports after rendering and do not
-// represent meaningful user-authored declarations.
+// countNonImportDecls returns the number of non-import declarations (import
+// GenDecls are managed by goimports and are not user-authored declarations).
 func countNonImportDecls(decls []ast.Decl) int {
 	n := 0
 	for _, d := range decls {
@@ -102,8 +99,8 @@ func countNonImportDecls(decls []ast.Decl) int {
 }
 
 // cliFlagSet builds sflit's flag set, bound to cfg and the CLI-only output
-// toggles. extraction from RunCLI so the drift tests can cross-check the
-// tool schema against the real flags instead of a copy of them.
+// toggles. Extracted from RunCLI so the drift tests can cross-check the tool
+// schema against the real flags instead of a copy of them.
 func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool, planPath *string, dryRun *bool) *flag.FlagSet {
 	fs := flag.NewFlagSet("sflit", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -139,7 +136,6 @@ func cliFlagSet(stderr io.Writer, cfg *Config, jsonOutput, debug *bool, planPath
 // RunCLI is the entry point used by main.go and by the testscript harness.
 // It parses args from scratch (not via the global flag set).
 func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
-	// Handle help before flag parsing.
 	if len(args) == 0 {
 		printHelp(stderr)
 		return 2
