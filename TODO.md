@@ -51,17 +51,57 @@ Entry format:
 - **Why deferred:** quality-only; not part of the 2026-06-14 mover-cleanup scope.
 - **Acceptance:** one authoritative source for the blocked-splits/analyze prose, with `-h`, `--tool-schema`, and the analyze output derived from it; existing help/schema tests stay green.
 
-## Drift seams left by the single-shot→split collapse (test-only compositions + copied OS/arch tables)
+## FuzzSplit target wiring the existing TypeCheckFiles + declKeys oracles
 
-- **Kind:** deferred improvement (DRY / altitude, LOW). Surfaced by the 2026-06-14 code review of the mover-cleanup/split branch.
-- **Context:** three consolidation gaps the collapse onto `runSplit` left behind. (1) **`validateRenderOp` has zero production callers** (`internal/mover/validate.go`) — production composes `validateRenderOpStructural` per entry then `validateStrandedRefs` once over all entries (`split.go`), while `validateRenderOp` re-composes the same two checks for tests only. A test asserting through it exercises a parallel path that can silently drift from production ordering/attribution — the exact copy-paste seam the collapse set out to remove. (2) **`newMoveCommit` / `newCopyCommit` are test-only shims** over `newSplitCommit` (`internal/mover/commit_build.go`), used only by `write_test.go` / `concurrent_test.go`; lower risk since they delegate, but the commit-atom unit tests validate the two-file shim spelling, not the `renderedFile`/`[]renderedFile` shape production builds. (3) **`knownOS` / `knownArch` are a verbatim copy of go/build's std-lib tables** (`internal/mover/edge_cases.go`); `filenameImpliedConstraints` goes stale as Go adds GOOS/GOARCH — under a newer toolchain a new suffix is invisible to the table, so a `foo_newos.go` → `bar.go` move that *should* be rejected would pass. Comment acknowledges append-only, but the copy can only ever lag the running toolchain.
-- **Why deferred:** quality-only; no observable correctness bug today (verified equivalent; suite green). Out of the agreed mechanical-fix scope for the 2026-06-14 pass (only the `all []extraction` prealloc and the double-`dirIdentity` dedup landed).
-- **Acceptance:** either delete `validateRenderOp` (and route the tests through the production composition / `runSplit`) or document why the N=1 wrapper must stay; decide whether the commit shims earn their keep or tests should build through `newSplitCommit`; replace the copied OS/arch tables with a go/build constraints API (e.g. `build.Default.MatchFile`) or pin the staleness risk with a test that fails when the running toolchain knows a GOOS/GOARCH the table doesn't. Full suite stays green.
+- **Kind:** deferred improvement (test coverage, MED — cheap, high bug-catching leverage). Split out of the 2026-06 multi-agent review umbrella.
+- **Context:** the split pipeline has two correctness oracles already written — `TypeCheckFiles` (the output compiles) and `declKeys`/`SemEqual` (no declaration gained or lost across the split). A `FuzzSplit` target that generates source files + selection criteria and asserts both oracles after a move/copy would exercise the parser/extractor/renderer seams far past the hand-written table tests. Repro/recommendation in the 2026-06 review artifact: `~/.claude/projects/-Users-julien-perso-sflit/d4f94d76-fb73-494f-b478-8a5d428d50f7/tool-results/bvz4m2ki0.txt`.
+- **Why deferred:** out of the approved scope for the review's fix batches.
+- **Acceptance:** `FuzzSplit` in `internal/mover` drives a move/copy and asserts `TypeCheckFiles` + decl-key conservation on the result; a seed corpus covers the known edge cases (multi-name ValueSpec, embedded directives, build-constrained files); `go test -run=Fuzz -fuzz` finds no falsifying input in a short run.
 
-## Remaining findings from the 2026-06 multi-agent quality review
+## Resolve symlinks in the commit atom and lock identity
 
-- **Kind:** deferred improvement (explicitly scoped out of the agreed fix sequence — "only if the user asks / time permits").
-- **Context:** the 70-agent review confirmed 65 findings; the four agreed batches (correctness, CLI/write/retries, doc pipeline, glossary sweep) landed on `docs/adr-0001-parallel-editing`. The rest, with repros and per-finding recommendations, live in the review artifact: `~/.claude/projects/-Users-julien-perso-sflit/d4f94d76-fb73-494f-b478-8a5d428d50f7/tool-results/bvz4m2ki0.txt`. Highlights: symlink handling in the commit atom and lock identity (`write.go`), a FuzzSplit target wiring the existing TypeCheckFiles + declKeys oracles, splitting 600-line `validate.go` with sflit itself (declkeys.go + strandedrefs.go), `slog.DiscardHandler`/`slices.Equal` cleanups, help-to-stdout and `-h` exit codes, JSON error payloads for `-json`, copy-mode wasted source render, unexporting pipeline internals (Plan/Match/Extracted/SemEqual), a `GOOS=windows go build` CI gate (vet fails on the testscript dep), dropping ratchet (redundant with renovate digest pinning), THIRD_PARTY notices for the vendored flock code, and the swallowed `enc.Encode` error.
-- **Why deferred:** out of the approved scope for this pass.
-- **Decisions (2026-06-12):** the three decision-blocked items are settled. (1) **Symlink policy:** resolve, don't refuse — canonicalize via `filepath.EvalSymlinks` on parent dir + base at plan/lock time so writes, hashes, lock order, and lock identity all use the real path; hard-link aliases stay a documented out-of-scope limitation. (2) **JSON error contract:** when `-json` is set and the run fails, emit a JSON error object on stdout (`{"error", "kind", "attempts"}`) with the `kind` taxonomy documented in help + tool-schema and golden-pinned. (3) **Renames:** both — **done 2026-06-12** on `docs/adr-0001-parallel-editing`: `Plan` → `renderOp` (plan.go → renderop.go), `internal/splitter` → `internal/mover` (splitter.go → mover.go), `Match`/`SpecOrigin`/`Extracted` unexported as `match`/`specOrigin`/`extraction`, glossary anchors the code names. `SemEqual` deliberately left exported — its keep-vs-unexport hangs on the possible `-verify` CLI feature (separate finding, still open).
-- **Acceptance:** each item either fixed with a red test, or explicitly rejected with a reason recorded here.
+- **Kind:** deferred improvement (correctness, MED). **Decided 2026-06-12.** Split out of the review umbrella.
+- **Context:** only `pathFoldKey` (`paths.go`) canonicalizes via `filepath.EvalSymlinks`; the commit atom and lock still operate on the spelled path (`write.go:116` explicitly notes "Symlink aliases are not resolved"). Two spellings of one symlinked target therefore get distinct locks and can race or clobber.
+- **Decision (2026-06-12):** resolve, don't refuse — canonicalize via `filepath.EvalSymlinks` on parent dir + base at plan/lock time so writes, hashes, lock order, and lock identity all use the real path; hard-link aliases stay a documented out-of-scope limitation.
+- **Acceptance:** plan/lock time canonicalizes each path; two symlink spellings of one target take the same lock and write the same inode; a red test pins it; hard-link limitation documented.
+
+## JSON error object on `-json` run failure
+
+- **Kind:** deferred improvement (CLI contract, MED). **Decided 2026-06-12.** Split out of the review umbrella.
+- **Context:** with `-json`, `mover.go` encodes the result only on success (`enc.Encode(res)` on the return-0 path); a failing run prints a plain-text error and exits 1, so a JSON consumer gets no structured error. (Note `analyze_json.go` already has a `kind` field for analyze output — reuse the taxonomy.)
+- **Decision (2026-06-12):** when `-json` is set and the run fails, emit a JSON error object on stdout (`{"error", "kind", "attempts"}`) with the `kind` taxonomy documented in help + tool-schema and golden-pinned.
+- **Acceptance:** `-json` failures emit the error object on stdout, the `kind` taxonomy is documented in help/`--tool-schema` and golden-pinned, exit code unchanged.
+
+## `GOOS=windows go build` CI gate
+
+- **Kind:** deferred improvement (CI, LOW/MED). Split out of the review umbrella.
+- **Context:** `lock_windows.go` is a separate build-tagged file (`internal/mover`); nothing in `.github/workflows/ci.yml` cross-builds for windows, so a break in the windows lock path ships unnoticed. Plain `go vet` on windows fails on the testscript dep — the gate must be `GOOS=windows go build`, not vet.
+- **Why deferred:** out of the approved review scope.
+- **Acceptance:** CI runs `GOOS=windows go build ./...` (and other platforms as cheap) and fails on a windows-only compile break.
+
+## Swallowed `enc.Encode` error in `-json` output
+
+- **Kind:** deferred improvement (correctness, LOW). Split out of the review umbrella.
+- **Context:** `mover.go:274` and `mover.go:357` discard the encoder error (`_ = enc.Encode(res)`); a broken stdout pipe or encode failure is invisible and the process still exits 0.
+- **Why deferred:** narrow; stdout encode rarely fails.
+- **Acceptance:** the encode error is checked and surfaced (non-zero exit / stderr); a test pins the failure path (e.g. a failing writer).
+
+## Help to stdout and `-h` exit codes
+
+- **Kind:** deferred improvement (CLI ergonomics, LOW). Split out of the review umbrella.
+- **Context:** review flagged that `-h`/help should print to stdout and exit 0 (so `sflit -h | less` works and scripts can capture it), while a usage *error* prints to stderr and exits non-zero. Verify current `help.go` / arg-parsing behavior against that split.
+- **Why deferred:** out of the approved review scope.
+- **Acceptance:** `-h` → stdout, exit 0; usage error → stderr, exit ≠ 0; a testscript pins both streams and codes.
+
+## Decide `SemEqual` keep-vs-unexport
+
+- **Kind:** needs a decision (LOW). Tail of the 2026-06-12 rename batch (the rest landed; `Plan`→`renderOp`, `Match`/`Extracted` unexported).
+- **Context:** `SemEqual` (`semeq.go:35`) is the last deliberately-exported pipeline internal. Its fate hangs on whether a `-verify` CLI feature ships (which would make a public verifier API meaningful); otherwise it should be unexported like its siblings.
+- **Acceptance:** either `-verify` is specced and `SemEqual` stays exported as its entry point, or `-verify` is declined and `SemEqual` is unexported.
+
+## `slog.DiscardHandler` / `slices.Equal` micro-cleanups + drop the digest ratchet
+
+- **Kind:** deferred improvement (quality, LOW) + a candidate rejection. Split out of the review umbrella.
+- **Context:** three small items from the review artifact (`~/.claude/projects/-Users-julien-perso-sflit/d4f94d76-fb73-494f-b478-8a5d428d50f7/tool-results/bvz4m2ki0.txt`): (a) use `slog.DiscardHandler` / `slices.Equal` where hand-rolled equivalents remain (verify they still exist before acting); (b) the "dropping ratchet" was flagged as redundant with renovate digest pinning — likely a **reject-and-record**, not a fix.
+- **Why deferred:** cosmetic / decision-only.
+- **Acceptance:** each micro-cleanup either applied or confirmed already done; the ratchet either removed or its retention recorded here with the renovate-overlap reasoning.
