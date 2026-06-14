@@ -24,7 +24,7 @@ var Data string
 	ms, _ := selectDecls(src, Config{Regex: "^Data$", Move: true})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", filepath.Join("otherdir", "sink.go"), src, nil, ex, true)
-	err := validateRenderOp(op, nil, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "go:embed") {
 		t.Fatalf(
 			"want //go:embed cross-directory rejection (embed patterns are directory-relative), got %v",
@@ -44,7 +44,7 @@ func now() int64
 	ms, _ := selectDecls(src, Config{Regex: "^now$", Move: true})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", filepath.Join("otherdir", "sink.go"), src, nil, ex, true)
-	err := validateRenderOp(op, nil, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "go:linkname") {
 		t.Fatalf("want //go:linkname cross-directory rejection, got %v", err)
 	}

@@ -143,20 +143,34 @@ func selectionSummary(cfg Config) string {
 	return strings.Join(parts, " ")
 }
 
-// validateRenderOp checks invariants before any file is written. origSink is the
-// sink file as loaded from disk (may be nil); origSrc is the source file.
-//
-// It is the N=1 composition: every structural check
-// ([validateRenderOpStructural]) followed by the stranded-reference check
-// ([validateStrandedRefs]) over a one-entry split. Batch (plan) mode runs the
-// same structural checks per entry but calls [validateStrandedRefs] once over
-// all N entries — the same destination-package model, so single-shot is just
-// its N=1 case.
-func validateRenderOp(op renderOp, origSink, origSrc *ast.File) error {
-	if err := validateRenderOpStructural(op, origSink, origSrc); err != nil {
+// validateEntries runs every pre-write invariant over a fully built plan: the
+// structural checks per entry ([validateRenderOpStructural]), the cross-entry
+// key-disjointness check ([validatePlanKeysDisjoint]), then the
+// stranded-reference check once over all entries ([validateStrandedRefs], the
+// destination-package model). It is the single composition both runSplit (N
+// entries) and the N=1 path ([validateRenderOp], used by the unit tests) call,
+// so validation ordering and attribution cannot drift between them.
+func validateEntries(src *ast.File, srcPath string, move bool, entries []splitEntry, attrib entryErrFunc) error {
+	for i := range entries {
+		op := entries[i].op
+		if err := validateRenderOpStructural(op, op.OrigSink, src); err != nil {
+			return attrib(i, op.SinkPath, err)
+		}
+	}
+	if err := validatePlanKeysDisjoint(entries); err != nil {
 		return err
 	}
-	return validateStrandedRefs(
+	return validateStrandedRefs(src, srcPath, move, entries, attrib)
+}
+
+// validateRenderOp validates one built op through the production composition
+// ([validateEntries] with a single entry, the N=1 case of a split). It exists
+// only for the unit tests that assert one op's invariants in isolation;
+// production always reaches validateEntries via runSplit. Being a thin N=1
+// adapter — not a re-composition of the same checks — is what keeps it from
+// drifting from the production validation path.
+func validateRenderOp(op renderOp) error {
+	return validateEntries(
 		op.SrcFile, op.SrcPath, op.Move,
 		[]splitEntry{{op: op, extracted: op.extracted}},
 		rawEntryErr,
@@ -312,7 +326,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 // symbol of the package the declaration lives in. Same-directory moves are
 // allowed — rendering carries the directive's required blank import into
 // the sink (see requiredBlankImports).
-// sameDirHint is the precomputed sameDir result from validateRenderOp.
+// sameDirHint is the precomputed sameDir result from validateRenderOpStructural.
 func validateDirectives(op renderOp, sameDirHint bool) error {
 	embed, linkname := travellingDirectives(op.extracted)
 	if !embed && !linkname {

@@ -156,9 +156,6 @@ func runSplit(
 		op := buildRenderOp(fset, sinkFset, source, in.sink, src, origSink, extracted, move)
 		op.Selection = in.selection
 		op.Header = in.header
-		if err := validateRenderOpStructural(op, origSink, src); err != nil {
-			return splitOutcome{}, attrib(i, in.sink, err)
-		}
 		entries[i] = splitEntry{
 			op:        op,
 			extracted: extracted,
@@ -167,10 +164,7 @@ func runSplit(
 		}
 	}
 
-	if err := validatePlanKeysDisjoint(entries); err != nil {
-		return splitOutcome{}, err
-	}
-	if err := validateStrandedRefs(src, source, move, entries, attrib); err != nil {
+	if err := validateEntries(src, source, move, entries, attrib); err != nil {
 		return splitOutcome{}, err
 	}
 	log.Info("validation passed")

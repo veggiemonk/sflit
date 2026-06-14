@@ -115,11 +115,7 @@ func TestSameFile_ExistingSourceNewCaseAliasedSink(t *testing.T) {
 func TestValidate_EmptySelection(t *testing.T) {
 	fset, src := mustParse(t, "package p\nfunc Foo(){}\n")
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, nil, false)
-	if err := validateRenderOp(
-		op,
-		nil,
-		src,
-	); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "no declarations matched in src.go") {
 		t.Fatalf("want empty-selection err, got %v", err)
 	}
@@ -131,7 +127,7 @@ func TestValidate_PackageMismatch(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, sink, ex, false)
-	if err := validateRenderOp(op, sink, src); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), `sink sink.go has package "q", but source src.go has package "p"`) {
 		t.Fatalf("want package mismatch err, got %v", err)
 	}
@@ -146,7 +142,7 @@ func TestValidate_NewSinkInheritsBuildConstrainedSource(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo", Move: true})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, nil, ex, true)
-	if err := validateRenderOp(op, nil, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("new sink should inherit the source's build constraints, got %v", err)
 	}
 }
@@ -216,7 +212,7 @@ func TestValidate_FilenameImpliedConstraints(t *testing.T) {
 				sinkFset, sink = mustParse(t, "package p\n\nfunc Bar(){}\n")
 			}
 			op := buildRenderOp(fset, sinkFset, tc.srcPath, tc.sinkPath, src, sink, ex, true)
-			err := validateRenderOp(op, sink, src)
+			err := validateRenderOp(op)
 			switch {
 			case tc.wantErr == "" && err != nil:
 				t.Fatalf("want valid, got %v", err)
@@ -233,7 +229,7 @@ func TestValidate_ImportAliasCollision(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "both bind") {
 		t.Fatalf("want alias-collision err (sink output could not compile), got %v", err)
 	}
@@ -248,7 +244,7 @@ func TestValidate_ImportAliasSamePathOK(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	if err := validateRenderOp(op, sink, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("same alias for the same path is not a collision: %v", err)
 	}
 }
@@ -410,7 +406,7 @@ func TestValidate_StrandedRefs(t *testing.T) {
 			}
 			ex := extractMatches(fset, src, ms)
 			op := buildRenderOp(fset, nil, "src.go", tc.sink, src, nil, ex, tc.move)
-			err = validateRenderOp(op, nil, src)
+			err = validateRenderOp(op)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("want valid op, got %v", err)
@@ -430,11 +426,7 @@ func TestValidate_Collision(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-	if err := validateRenderOp(
-		op,
-		sink,
-		src,
-	); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "declaration Foo already exists in sink") {
 		t.Fatalf("want collision err, got %v", err)
 	}
@@ -446,7 +438,7 @@ func TestValidate_BlankIdentifierDoesNotCollide(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^_$"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-	if err := validateRenderOp(op, sink, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("blank identifiers should not collide, got %v", err)
 	}
 }
@@ -492,7 +484,7 @@ func TestValidate_CollisionUsesGoPackageNamespace(t *testing.T) {
 			ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 			ex := extractMatches(fset, src, ms)
 			op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-			if err := validateRenderOp(op, sink, src); err == nil ||
+			if err := validateRenderOp(op); err == nil ||
 				!strings.Contains(err.Error(), "declaration Foo already exists in sink") {
 				t.Fatalf("want package namespace collision err, got %v", err)
 			}
@@ -529,7 +521,7 @@ func TestValidate_OK(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, sink, ex, false)
-	if err := validateRenderOp(op, sink, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("want nil, got %v", err)
 	}
 }
@@ -539,7 +531,7 @@ func TestValidate_SameDirCopyRejected(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, ex, false)
-	err := validateRenderOp(op, nil, src)
+	err := validateRenderOp(op)
 	if err == nil {
 		t.Fatal("want same-directory copy err, got nil")
 	}
@@ -559,7 +551,7 @@ func TestValidate_SameDirCopyRejected_RelativeVsAbsoluteSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	op := buildRenderOp(fset, nil, "./src.go", abs, src, nil, ex, false)
-	if err := validateRenderOp(op, nil, src); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "cannot copy within the same directory") {
 		t.Fatalf("want same-directory copy err for mixed path spellings, got %v", err)
 	}
@@ -570,7 +562,7 @@ func TestValidate_SameDirMoveAllowed(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, nil, ex, true)
-	if err := validateRenderOp(op, nil, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("same-directory move should be allowed, got %v", err)
 	}
 }
@@ -580,7 +572,7 @@ func TestValidate_CrossDirCopyAllowed(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", src, nil, ex, false)
-	if err := validateRenderOp(op, nil, src); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("cross-directory copy should be allowed, got %v", err)
 	}
 }
@@ -604,7 +596,7 @@ type (
 	}
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sink.go", src, sink, ex, true)
-	if err := validateRenderOp(op, sink, src); err == nil ||
+	if err := validateRenderOp(op); err == nil ||
 		!strings.Contains(err.Error(), "already exists in sink") {
 		t.Fatalf("want collision err, got %v", err)
 	}
@@ -640,7 +632,7 @@ func TestValidate_DotImportSinkRejected(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Pi$", Move: true})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", "sink.go", src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "dot import") {
 		t.Fatalf("want sink dot-import rejection, got %v", err)
 	}
@@ -652,7 +644,7 @@ func TestValidate_CgoSinkRejected(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", "sink/sink.go", src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "cannot write to cgo file") {
 		t.Fatalf("want cgo-sink rejection, got %v", err)
 	}
@@ -670,7 +662,7 @@ func TestValidate_GeneratedMarkerPastLine20(t *testing.T) {
 	ms, _ := selectDecls(file, Config{Regex: "^Generated"})
 	ex := extractMatches(fset, file, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", file, nil, ex, true)
-	err := validateRenderOp(op, nil, file)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "generated") {
 		t.Fatalf("want generated-file rejection for late marker, got %v", err)
 	}
@@ -683,7 +675,7 @@ func TestValidate_GeneratedMidSentenceNotRejected(t *testing.T) {
 	ms, _ := selectDecls(file, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, file, ms)
 	op := buildRenderOp(fset, nil, "src.go", "sub/sink.go", file, nil, ex, true)
-	if err := validateRenderOp(op, nil, file); err != nil {
+	if err := validateRenderOp(op); err != nil {
 		t.Fatalf("mid-sentence mention should not trigger generated rejection, got %v", err)
 	}
 }
@@ -695,7 +687,7 @@ func TestValidate_ImportAlias_SourceAliasVsSinkDecl(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "package level") {
 		t.Fatalf("want alias-vs-decl collision err, got %v", err)
 	}
@@ -708,7 +700,7 @@ func TestValidate_ImportAlias_MovedDeclVsSinkAlias(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^foo$"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "shadow") {
 		t.Fatalf("want moved-decl-vs-sink-alias err, got %v", err)
 	}
@@ -730,7 +722,7 @@ func TestValidate_ImportImplicit_SinkUnaliasedVsSourceAlias(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "both bind") {
 		t.Fatalf("want unaliased-sink-vs-source-alias collision err, got %v", err)
 	}
@@ -748,7 +740,7 @@ func TestValidate_ImportImplicit_SourceUnaliasedVsSinkAlias(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "both bind") {
 		t.Fatalf("want source-unaliased-vs-sink-alias collision err, got %v", err)
 	}
@@ -763,7 +755,7 @@ func TestValidate_ImportImplicit_MovedDeclVsSinkUnaliasedImport(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^fmt$"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "shadow") {
 		t.Fatalf("want moved-decl-vs-sink-unaliased-import err, got %v", err)
 	}
@@ -778,7 +770,7 @@ func TestValidate_ImportImplicit_SinkDeclVsSourceUnaliasedImport(t *testing.T) {
 	ms, _ := selectDecls(src, Config{Regex: "^Foo"})
 	ex := extractMatches(fset, src, ms)
 	op := buildRenderOp(fset, sinkFset, "src.go", filepath.Join("other", "sink.go"), src, sink, ex, true)
-	err := validateRenderOp(op, sink, src)
+	err := validateRenderOp(op)
 	if err == nil || !strings.Contains(err.Error(), "package level") {
 		t.Fatalf("want sink-decl-vs-source-unaliased-import err, got %v", err)
 	}

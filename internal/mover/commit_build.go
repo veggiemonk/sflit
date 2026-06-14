@@ -66,23 +66,3 @@ func newSplitCommit(move bool, src renderedFile, sinks []renderedFile) commit {
 	})
 	return commit{entries: entries}
 }
-
-// newMoveCommit and newCopyCommit are the N=1 spellings of newSplitCommit,
-// kept as the ergonomic two-file builders the commit-atom unit tests use
-// (write_test.go, concurrent_test.go). Production routes through runSplit →
-// newSplitCommit directly.
-func newMoveCommit(srcSnap fileSnapshot, srcBytes []byte, sinkSnap fileSnapshot, sinkBytes []byte) commit {
-	return newSplitCommit(
-		true,
-		renderedFile{snap: srcSnap, bytes: srcBytes},
-		[]renderedFile{{snap: sinkSnap, bytes: sinkBytes}},
-	)
-}
-
-func newCopyCommit(srcSnap, sinkSnap fileSnapshot, sinkBytes []byte) commit {
-	return newSplitCommit(
-		false,
-		renderedFile{snap: srcSnap},
-		[]renderedFile{{snap: sinkSnap, bytes: sinkBytes}},
-	)
-}
