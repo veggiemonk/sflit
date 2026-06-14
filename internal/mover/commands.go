@@ -21,9 +21,6 @@ import (
 	"github.com/veggiemonk/sflit/internal/version"
 )
 
-// bindSplitFlags registers the flags move and copy share, collapsing what was a
-// copy-paste seam to one place. The bool flags are returned as pointers; the
-// rest land on cfg.
 func bindSplitFlags(fs *flag.FlagSet, cfg *Config) (jsonOut, dryRun, debug *bool) {
 	fs.StringVar(&cfg.Source, "source", "", "source Go file (required)")
 	fs.StringVar(
@@ -191,8 +188,6 @@ func cmdVersion(s cli.Streams, args []string) error {
 	return nil
 }
 
-// executePlan runs an already-decoded plan and reports per the -json/-dry-run
-// policy. Shared by cmdPlan and runSplitCmd's dry-run branch.
 func executePlan(
 	s cli.Streams,
 	plan Plan,
@@ -248,9 +243,6 @@ func parseSinglePositional(fs *flag.FlagSet, args []string, verb, argHelp string
 	return target, nil
 }
 
-// reportRunErr prints err per the -json policy (a structured object to stdout,
-// else a "sflit:" line to stderr) and returns it so RunCLI maps it to an exit
-// code without re-printing.
 func reportRunErr(s cli.Streams, jsonOut bool, err error, attempts int) error {
 	if jsonOut {
 		if encErr := encodeJSONError(s.Stdout, err, attempts); encErr != nil {
@@ -277,9 +269,6 @@ func reportResult(s cli.Streams, jsonOut bool, v any) error {
 	return nil
 }
 
-// exitCode maps a dispatch result to the exit-code contract: nil is 0, any
-// usage error (mover's value type or the dispatcher's pointer type) is 2, every
-// other error is 1.
 func exitCode(err error) int {
 	if err == nil {
 		return cli.ExitOK

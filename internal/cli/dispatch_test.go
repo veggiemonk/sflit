@@ -13,9 +13,6 @@ import (
 	"github.com/veggiemonk/sflit/internal/cli"
 )
 
-// makeApp builds a minimal App wired with two commands ("alpha" and "beta")
-// whose Run functions record the args they received and return a configurable
-// error. The Streams are seeded with the provided Stdout/Stderr writers.
 func makeApp(stdout, stderr *bytes.Buffer) cli.App {
 	return cli.App{
 		Name:   "sflit",
@@ -40,8 +37,6 @@ func makeApp(stdout, stderr *bytes.Buffer) cli.App {
 	}
 }
 
-// TestDispatch_NoArgs verifies that an empty argv triggers usage on Stderr and
-// returns a *UsageError wrapping a "missing command" message.
 func TestDispatch_NoArgs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := makeApp(&stdout, &stderr)
@@ -66,8 +61,6 @@ func TestDispatch_NoArgs(t *testing.T) {
 	}
 }
 
-// TestDispatch_HelpVerbs verifies that -h, --help, and "help" all print usage
-// to Stdout (not Stderr) and return nil.
 func TestDispatch_HelpVerbs(t *testing.T) {
 	helpVerbs := []string{"-h", "--help", "help"}
 	for _, verb := range helpVerbs {
@@ -89,8 +82,6 @@ func TestDispatch_HelpVerbs(t *testing.T) {
 	}
 }
 
-// TestDispatch_UnknownVerb verifies that an unrecognised verb prints usage to
-// Stderr and returns a *UsageError containing "unknown command".
 func TestDispatch_UnknownVerb(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	app := makeApp(&stdout, &stderr)
@@ -115,9 +106,6 @@ func TestDispatch_UnknownVerb(t *testing.T) {
 	}
 }
 
-// TestDispatch_KnownVerb_NilReturn verifies that a known verb is routed to its
-// Command.Run, which receives the tail args (everything after the verb), and
-// that a nil return from Run propagates as nil.
 func TestDispatch_KnownVerb_NilReturn(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	var capturedArgs []string
@@ -153,8 +141,6 @@ func TestDispatch_KnownVerb_NilReturn(t *testing.T) {
 	}
 }
 
-// TestDispatch_KnownVerb_ErrorReturn verifies that a non-nil error returned by
-// Command.Run propagates through Dispatch unchanged (same pointer).
 func TestDispatch_KnownVerb_ErrorReturn(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	sentinel := errors.New("run failed")
@@ -180,8 +166,6 @@ func TestDispatch_KnownVerb_ErrorReturn(t *testing.T) {
 	}
 }
 
-// TestDispatch_KnownVerb_TailEmpty verifies that when only the verb is given
-// (no trailing args), Run receives an empty (non-nil) slice.
 func TestDispatch_KnownVerb_TailEmpty(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	var capturedArgs []string
@@ -211,8 +195,6 @@ func TestDispatch_KnownVerb_TailEmpty(t *testing.T) {
 	}
 }
 
-// TestDispatch_LoggerNil_SubstitutesDiscard verifies that when App.Logger is
-// nil, the Streams passed to Command.Run carry a non-nil Logger (discard).
 func TestDispatch_LoggerNil_SubstitutesDiscard(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	var capturedStreams cli.Streams
@@ -242,8 +224,6 @@ func TestDispatch_LoggerNil_SubstitutesDiscard(t *testing.T) {
 	}
 }
 
-// TestDispatch_LoggerProvided verifies that a non-nil App.Logger is passed
-// through to Streams unmodified.
 func TestDispatch_LoggerProvided(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	var capturedStreams cli.Streams
@@ -274,9 +254,6 @@ func TestDispatch_LoggerProvided(t *testing.T) {
 	}
 }
 
-// TestDispatch_BuiltinUsage_SortedAndListed verifies that when App.Usage is
-// nil, the built-in printUsage lists all commands sorted by Name with their
-// Short descriptions.
 func TestDispatch_BuiltinUsage_SortedAndListed(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 
@@ -284,7 +261,6 @@ func TestDispatch_BuiltinUsage_SortedAndListed(t *testing.T) {
 		Name:   "sflit",
 		Stdout: &stdout,
 		Stderr: &stderr,
-		// Usage intentionally nil — triggers built-in renderer.
 		Commands: []cli.Command{
 			{Name: "zebra", Short: "do zebra things"},
 			{Name: "alpha", Short: "do alpha things"},
@@ -292,7 +268,6 @@ func TestDispatch_BuiltinUsage_SortedAndListed(t *testing.T) {
 		},
 	}
 
-	// Trigger built-in usage via help verb (goes to Stdout for easy capture).
 	if err := app.Dispatch(t.Context(), []string{"-h"}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -303,14 +278,12 @@ func TestDispatch_BuiltinUsage_SortedAndListed(t *testing.T) {
 			t.Errorf("expected %q in built-in usage output", name)
 		}
 	}
-	// Verify sort order: alpha before mover before zebra.
 	alphaPos := strings.Index(output, "alpha")
 	moverPos := strings.Index(output, "mover")
 	zebraPos := strings.Index(output, "zebra")
 	if !(alphaPos < moverPos && moverPos < zebraPos) {
 		t.Errorf("commands not in sorted order in output:\n%s", output)
 	}
-	// Short descriptions must appear.
 	for _, short := range []string{"do alpha things", "do mover things", "do zebra things"} {
 		if !strings.Contains(output, short) {
 			t.Errorf("expected short description %q in output", short)
@@ -318,9 +291,6 @@ func TestDispatch_BuiltinUsage_SortedAndListed(t *testing.T) {
 	}
 }
 
-// TestDispatch_CustomUsageHook verifies that when App.Usage is set, the hook
-// is called instead of the built-in renderer, and the built-in command list
-// does NOT appear.
 func TestDispatch_CustomUsageHook(t *testing.T) {
 	const customBanner = "CUSTOM USAGE BANNER"
 	var stdout, stderr bytes.Buffer
@@ -350,7 +320,6 @@ func TestDispatch_CustomUsageHook(t *testing.T) {
 	if !strings.Contains(output, customBanner) {
 		t.Errorf("expected %q in output, got: %q", customBanner, output)
 	}
-	// Built-in "Commands:" header must NOT appear when App.Usage is set.
 	if strings.Contains(output, "Commands:") {
 		t.Errorf("built-in command list should not appear when App.Usage is set; got:\n%s", output)
 	}

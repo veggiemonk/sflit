@@ -103,9 +103,6 @@ func (p renderOp) opVerb() string {
 	return "copy"
 }
 
-// applyMove commits the move to the source AST: the only place in the pipeline
-// that mutates the parsed source. No-op on copy. Run calls it after
-// validateRenderOp, so a validation failure leaves the parsed source untouched.
 func (p *renderOp) applyMove() {
 	if !p.Move {
 		return

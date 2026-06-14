@@ -54,8 +54,6 @@ func encodeJSONIndent(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-// encodeJSONError writes the JSON error object for a failed -json run to w. The
-// returned error lets the caller fall back to stderr when stdout is unwritable.
 func encodeJSONError(w io.Writer, err error, attempts int) error {
 	return encodeJSONIndent(w, jsonError{
 		Error:    err.Error(),

@@ -21,36 +21,23 @@ import (
 	"sort"
 )
 
-// Exit codes surfaced by callers (main) based on the error returned
-// from Dispatch. Kept here so any caller (tests, main, future wrappers)
-// agrees on the meaning.
 const (
 	ExitOK    = 0
 	ExitErr   = 1 // generic runtime error
 	ExitUsage = 2 // bad invocation: missing/unknown verb, bad flags
 )
 
-// Streams bundles the per-invocation dependencies a Command receives: the
-// writers it should print to and a *slog.Logger. Passing them in (rather than
-// reaching for os.Stdout or slog.Default) keeps Commands testable in-process.
-//
-// Logger is never nil: Dispatch substitutes a discard logger if the App was
-// constructed without one.
 type Streams struct {
 	Stdout io.Writer
 	Stderr io.Writer
 	Logger *slog.Logger
 }
 
-// UsageError marks errors that should surface as ExitUsage (2) rather
-// than the generic ExitErr (1). Dispatch wraps its own missing/unknown
-// verb errors this way; commands can do the same for flag-parse failures.
 type UsageError struct{ Err error }
 
 func (e *UsageError) Error() string { return e.Err.Error() }
 func (e *UsageError) Unwrap() error { return e.Err }
 
-// Command is a single subcommand.
 type Command struct {
 	// Run receives argv after the verb (so flag parsing happens inside).
 	Run   func(ctx context.Context, s Streams, args []string) error
@@ -58,7 +45,6 @@ type Command struct {
 	Short string // one-line description shown in --help
 }
 
-// App wires a set of Commands into a single CLI.
 type App struct {
 	Stdout io.Writer
 	Stderr io.Writer

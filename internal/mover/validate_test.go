@@ -736,8 +736,6 @@ func TestValidate_ImportImplicit_SinkDeclVsSourceUnaliasedImport(t *testing.T) {
 	}
 }
 
-// TestImplicitImportName pins the goimports-style heuristic used to guess an
-// unaliased import's local binding.
 func TestImplicitImportName(t *testing.T) {
 	cases := []struct {
 		path, want string

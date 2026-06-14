@@ -14,9 +14,6 @@ import (
 	"testing"
 )
 
-// TypeCheckFiles parses the given .go files as one package and runs the
-// go/types checker over the set. Exported so the external testscript package
-// can expose it as the `gotypecheck` script command.
 func TypeCheckFiles(paths ...string) error {
 	if len(paths) == 0 {
 		return errors.New("typecheck: no Go files")
@@ -37,7 +34,6 @@ func TypeCheckFiles(paths ...string) error {
 	return nil
 }
 
-// TypeCheckDir type-checks every .go file in dir as one package.
 func TypeCheckDir(dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {

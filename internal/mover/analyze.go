@@ -351,11 +351,6 @@ func header(fileName string, file *ast.File, fset *token.FileSet, lines []declFa
 		fileName, file.Name.Name, nLines, total, exported, total-exported)
 }
 
-// declarationsSection renders the one-line-per-decl map. With subsections
-// (package mode) it groups lines under a "### <file>" header per source file;
-// lines must already be ordered by file. Each line keeps its "<file>, " prefix
-// in both modes — the ADR's load-bearing file grammar — so a line is
-// self-identifying even copied out of its subsection.
 func declarationsSection(lines []declFact, subsections bool) string {
 	var b strings.Builder
 	b.WriteString("## Declarations")
@@ -410,8 +405,6 @@ func receiversSection(recvOrder []string, methodsByRecv map[string][]string) str
 }
 
 func constraintsSection(cs []analyzeConstraint) string {
-	// loc prefixes the originating file in package mode (File set); empty in
-	// single-file mode, where the whole map is one file.
 	loc := func(c *analyzeConstraint) string {
 		if c.File == "" {
 			return ""

@@ -96,9 +96,6 @@ func injectFileHeader(header string, b []byte) []byte {
 	return out
 }
 
-// prependBuildConstraints inserts the build lines at the top followed by a
-// blank line, so goimports recognizes them as file-level build constraints
-// and synchronizes the two forms.
 func prependBuildConstraints(lines []string, b []byte) []byte {
 	prefix := []byte(strings.Join(lines, "\n") + "\n\n")
 	out := make([]byte, 0, len(prefix)+len(b))
@@ -119,7 +116,6 @@ func carryNamedImports(filename string, combined []byte, src *ast.File, blanks [
 	type aliased struct{ name, path string }
 	var named []aliased
 	for _, b := range importBindings(src) {
-		// goimports re-derives unaliased imports from the moved identifiers.
 		if b.explicit {
 			named = append(named, aliased{b.name, b.path})
 		}

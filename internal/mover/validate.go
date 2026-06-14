@@ -141,8 +141,7 @@ func validateEntries(src *ast.File, srcPath string, move bool, entries []splitEn
 	return validateStrandedRefs(src, srcPath, move, entries, attrib)
 }
 
-// validateRenderOp validates one built op through validateEntries (N=1). Used
-// by unit tests that assert one op's invariants in isolation.
+// validateRenderOp validates one built op through validateEntries (N=1).
 func validateRenderOp(op renderOp) error {
 	return validateEntries(
 		op.SrcFile, op.SrcPath, op.Move,

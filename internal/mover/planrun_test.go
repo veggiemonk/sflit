@@ -457,7 +457,7 @@ func TestValidatePlanMoveForSameDir_MoveAllowed(t *testing.T) {
 func TestValidatePlanMoveForSameDir_CrossDirCopyAllowed(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "big.go")
-	sink := filepath.Join(dir, "other", "small.go") // different directory
+	sink := filepath.Join(dir, "other", "small.go")
 	plan := Plan{
 		Source: src,
 		Move:   false,

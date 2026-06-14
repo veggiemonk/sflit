@@ -37,8 +37,6 @@ type PlanSplit struct {
 	Keys     []string `json:"keys"`
 }
 
-// decodePlan reads a JSON plan with strict decoding: unknown fields and
-// trailing data are usage errors (exit 2).
 func decodePlan(r io.Reader) (Plan, error) {
 	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
@@ -55,8 +53,6 @@ func decodePlan(r io.Reader) (Plan, error) {
 	return p, nil
 }
 
-// validate checks the plan's shape before any file is touched. Every problem
-// here is a plan-shape (usage) error, exit 2.
 func (p Plan) validate() error {
 	if p.Source == "" {
 		return usageError(errors.New("plan: missing source"))
@@ -126,8 +122,6 @@ type parsedKey struct {
 	kind keyKind
 }
 
-// canonical rebuilds the declKeys-vocabulary string for this key, matching
-// declKeys exactly so selectByKeys can verify every requested key resolved.
 func (k parsedKey) canonical() string {
 	switch k.kind {
 	case keyMethod:
@@ -153,8 +147,6 @@ func stripTypeParams(ident string) string {
 	return ident
 }
 
-// parseKeys parses each declKey into a parsedKey, rejecting empty or
-// prefix-only keys. Accepted forms mirror declKeys.
 func parseKeys(keys []string) ([]parsedKey, error) {
 	out := make([]parsedKey, 0, len(keys))
 	for _, raw := range keys {
@@ -193,10 +185,6 @@ func parseKeys(keys []string) ([]parsedKey, error) {
 	return out, nil
 }
 
-// selectByKeys resolves an explicit declKeys list against the source, with the
-// same narrowing and move-blocking guards as the regex path. A key resolving to
-// no declaration is a sharp "unknown key", not the regex path's "no
-// declarations matched". Round-trip selector for ADR-0003's analyze map.
 func selectByKeys(file *ast.File, keys []string) ([]match, error) {
 	parsed, err := parseKeys(keys)
 	if err != nil {
@@ -290,8 +278,6 @@ func selectByKeys(file *ast.File, keys []string) ([]match, error) {
 	return out, nil
 }
 
-// exactNamesRegex builds an anchored alternation matching exactly the given
-// names (sorted for determinism), or nil when the set is empty.
 func exactNamesRegex(names map[string]bool) *regexp.Regexp {
 	if len(names) == 0 {
 		return nil
@@ -304,8 +290,6 @@ func exactNamesRegex(names map[string]bool) *regexp.Regexp {
 	return regexp.MustCompile("^(" + strings.Join(parts, "|") + ")$")
 }
 
-// selectForSplit runs one plan entry's selector against the source: the keys
-// matcher for a keys entry, else the single-shot selectDecls.
 func selectForSplit(file *ast.File, ps PlanSplit) ([]match, error) {
 	if len(ps.Keys) > 0 {
 		return selectByKeys(file, ps.Keys)

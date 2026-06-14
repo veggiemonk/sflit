@@ -111,10 +111,7 @@ func countNonImportDecls(decls []ast.Decl) int {
 	return n
 }
 
-// RunCLI is the entry point the sflit binary calls. It builds the subcommand
-// app, dispatches argv, and maps the returned error to the exit-code contract
-// (usage error 2, other error 1, success 0). Every command body owns its own
-// stdout/stderr output, so RunCLI prints nothing itself.
+// RunCLI dispatches argv; every command body owns its stdout/stderr output.
 func RunCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	app := cli.App{
 		Name:   "sflit",

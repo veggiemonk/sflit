@@ -396,8 +396,6 @@ func TestOrphanSinkDirCleanedOnFailure(t *testing.T) {
 	}
 }
 
-// waitForGlob polls until pattern matches at least one path and returns the
-// first match.
 func waitForGlob(t *testing.T, pattern string) string {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

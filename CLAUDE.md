@@ -12,7 +12,7 @@
 ## Comments in Go code
 CODE MUST BE FREE FROM COMMENTS!!! UNLESS:
 - Litmus: "reader assume bug / genuinely surprised without it?" No → delete.
-- Exported ≠ document. `internal/` has no godoc audience.
+- Exported ≠ document. `internal/` has no godoc audience. Proverb: Documentation is for users.
 - Restating code = noise, bloats file + context, rots.
 - Last resort, not default. Fix the name first, good name kills the comment.
 - Keep ONLY: package doc; `// file.go — owns …` header (1 line); copied-code attribution; external-contract field (JSON/CLI/wire); surprise (why NOT the obvious thing — upstream-quirk workaround, non-obvious ordering/invariant, deviation a reader would flag as bug).

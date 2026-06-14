@@ -28,9 +28,6 @@ type parsedFile struct {
 	lines int
 }
 
-// pkgData is the analyzed package: files sorted by name, the aggregated
-// declaration facts (decls in file-then-source order, each stamped with its
-// source file), per-file constraints, and package totals.
 type pkgData struct {
 	pkgName     string
 	df          declFacts
@@ -169,9 +166,6 @@ func loadPackage(target string) (*pkgData, error) {
 	}, nil
 }
 
-// addTopLevelNames adds a file's top-level bare names (funcs, types, vars,
-// consts — not methods, which are referenced through a selector) to the
-// package-wide set refsOf matches unresolved idents against.
 func addTopLevelNames(names map[string]bool, file *ast.File) {
 	for _, d := range file.Decls {
 		switch x := d.(type) {
@@ -199,9 +193,6 @@ func addTopLevelNames(names map[string]bool, file *ast.File) {
 	}
 }
 
-// mergeDeclFacts concatenates per-file declaration facts in file order. Decls
-// keep their file-then-source order; methodsByRecv accumulates each receiver's
-// methods across files (receiver first-seen order, source order within).
 func mergeDeclFacts(parts []declFacts) declFacts {
 	merged := declFacts{methodsByRecv: make(map[string][]string)}
 	seen := make(map[string]map[string]bool)

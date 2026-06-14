@@ -164,8 +164,6 @@ func collectConstraints(fset *token.FileSet, file *ast.File, fileName string) []
 	return out
 }
 
-// buildCyclesJSON builds the graph on nodeIDs (the form refs emit) so edges
-// resolve, then maps component members back to declKey strings for output.
 func buildCyclesJSON(decls []declFact) [][]string {
 	nodes := make([]string, len(decls))
 	keyForNode := make(map[string]string, len(decls))

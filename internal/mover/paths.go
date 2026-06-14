@@ -46,22 +46,9 @@ func canonicalPath(path string) (string, error) {
 	}
 }
 
-// pathFoldKey returns a comparison key for path that folds the same way the
-// lock layer does (foldKey in write.go: Unicode-normalization via norm.NFC,
-// then case via strings.ToLower), so a path-identity guard agrees with the lock
-// ordering on which spellings name one file. It is the single canonicalization
-// shared by the three path-identity guards that must catch a NOT-YET-EXISTING
-// aliased target — where there is no inode to os.SameFile against (sameFile,
-// checkInvariants, dirIdentity).
-//
-// It canonicalizes through canonicalPath (longest existing ancestor resolved via
-// filepath.EvalSymlinks, absent remainder appended) before folding. foldKey is
-// not APFS's exact rule, but — exactly as canonicalLockOrder documents — any
-// fold every process computes identically yields a consistent key; exactness is
-// irrelevant for agreeing with the lock layer. The norm.NFC step in foldKey
-// closes the former blind spot: NFC/NFD spellings of one not-yet-existing
-// remainder now fold equal, so the duplicate-write guard catches them before
-// commit.
+// pathFoldKey folds path the same way the lock layer (foldKey in write.go) does,
+// so path-identity guards agree with lock ordering. NFC/NFD spellings of a
+// not-yet-existing remainder fold equal, closing the blind spot for aliased new targets.
 func pathFoldKey(path string) string {
 	canon, err := canonicalPath(path)
 	if err != nil {
@@ -109,14 +96,9 @@ func sameFile(source, sink string) (bool, error) {
 	}
 	sinkInfo, err := os.Stat(snk)
 	if err != nil {
-		// Sink (this spelling) does not exist. If the source exists, the volume
-		// did not alias the sink to it (else the stat would have resolved), so
-		// they are distinct files on this volume.
 		if _, srcErr := os.Stat(src); srcErr == nil {
 			return false, nil
 		}
-		// Neither file exists: no inode to probe the volume with, so the shared
-		// fold key decides whether two brand-new spellings name one file.
 		//nolint:nilerr // a missing sink is expected, not an error: fold-key decides
 		return pathFoldKey(source) == pathFoldKey(sink), nil
 	}
@@ -127,14 +109,6 @@ func sameFile(source, sink string) (bool, error) {
 	return os.SameFile(srcInfo, sinkInfo), nil
 }
 
-// sameDir reports whether two file paths resolve to the same parent
-// directory. Byte-equal cleaned absolute paths match without touching the
-// filesystem, so relative and absolute spellings of one directory compare
-// equal; otherwise both directories are stat-ed so that case-aliased
-// spellings on a case-insensitive volume, normalization aliases, and
-// symlinked aliases (os.Stat follows symlinks) compare equal via
-// os.SameFile. A sink directory that cannot be stat-ed (typically: not
-// created yet) cannot be the source's existing directory.
 func sameDir(a, b string) (bool, error) {
 	da, err := filepath.Abs(filepath.Dir(filepath.Clean(a)))
 	if err != nil {
