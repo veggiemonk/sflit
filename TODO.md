@@ -70,3 +70,10 @@ Entry format:
 - **Context:** three small items from the review artifact (`~/.claude/projects/-Users-julien-perso-sflit/d4f94d76-fb73-494f-b478-8a5d428d50f7/tool-results/bvz4m2ki0.txt`): (a) use `slog.DiscardHandler` / `slices.Equal` where hand-rolled equivalents remain (verify they still exist before acting); (b) the "dropping ratchet" was flagged as redundant with renovate digest pinning — likely a **reject-and-record**, not a fix.
 - **Why deferred:** cosmetic / decision-only.
 - **Acceptance:** each micro-cleanup either applied or confirmed already done; the ratchet either removed or its retention recorded here with the renovate-overlap reasoning.
+
+## Rare 10-minute hang in `internal/mover` tests via `x/tools/gocommand`
+
+- **Kind:** deferred improvement (test flakiness, LOW — could not reproduce cleanly).
+- **Context:** during a 25× `go test -race -shuffle=on ./internal/mover/` loop, one run hung until the 10m test timeout. The goroutine dump pinned `golang.org/x/tools/internal/gocommand.runCmdContext` blocked in `io.Copy` reading an external `go` subprocess's output — i.e. a `go` invocation spawned by goimports/`x/tools` during the render/imports path stalled. Seen once in ~14+ otherwise-green race+shuffle runs, while two other heavy test loops were running concurrently (one later killed, leaving an orphaned `mover.test` binary), so it is likely resource-contention/subprocess-reaping under load rather than a logic bug. Distinct from the `testHookBetweenUnlinkAndFunlock` race fixed 2026-06-15.
+- **Why deferred:** not reproducible in isolation; no evidence it's caused by project code (the stall is inside `x/tools` spawning `go`). Logging so it isn't silently dropped.
+- **Acceptance:** either a reliable repro is found and the offending render/imports invocation is bounded (context timeout / serialized), or enough clean high-count race+shuffle runs accumulate to call it environmental and this entry is deleted.
