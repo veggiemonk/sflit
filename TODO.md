@@ -51,26 +51,12 @@ Entry format:
 - **Why deferred:** quality-only; not part of the 2026-06-14 mover-cleanup scope.
 - **Acceptance:** one authoritative source for the blocked-splits/analyze prose, with `-h`, `--tool-schema`, and the analyze output derived from it; existing help/schema tests stay green.
 
-## JSON error object on `-json` run failure
-
-- **Kind:** deferred improvement (CLI contract, MED). **Decided 2026-06-12.** Split out of the review umbrella.
-- **Context:** with `-json`, `mover.go` encodes the result only on success (`enc.Encode(res)` on the return-0 path); a failing run prints a plain-text error and exits 1, so a JSON consumer gets no structured error. (Note `analyze_json.go` already has a `kind` field for analyze output — reuse the taxonomy.)
-- **Decision (2026-06-12):** when `-json` is set and the run fails, emit a JSON error object on stdout (`{"error", "kind", "attempts"}`) with the `kind` taxonomy documented in help + tool-schema and golden-pinned.
-- **Acceptance:** `-json` failures emit the error object on stdout, the `kind` taxonomy is documented in help/`--tool-schema` and golden-pinned, exit code unchanged.
-
 ## `GOOS=windows go build` CI gate
 
 - **Kind:** deferred improvement (CI, LOW/MED). Split out of the review umbrella.
 - **Context:** `lock_windows.go` is a separate build-tagged file (`internal/mover`); nothing in `.github/workflows/ci.yml` cross-builds for windows, so a break in the windows lock path ships unnoticed. Plain `go vet` on windows fails on the testscript dep — the gate must be `GOOS=windows go build`, not vet.
 - **Why deferred:** out of the approved review scope.
 - **Acceptance:** CI runs `GOOS=windows go build ./...` (and other platforms as cheap) and fails on a windows-only compile break.
-
-## Swallowed `enc.Encode` error in `-json` output
-
-- **Kind:** deferred improvement (correctness, LOW). Split out of the review umbrella.
-- **Context:** `mover.go:274` and `mover.go:357` discard the encoder error (`_ = enc.Encode(res)`); a broken stdout pipe or encode failure is invisible and the process still exits 0.
-- **Why deferred:** narrow; stdout encode rarely fails.
-- **Acceptance:** the encode error is checked and surfaced (non-zero exit / stderr); a test pins the failure path (e.g. a failing writer).
 
 ## Help to stdout and `-h` exit codes
 

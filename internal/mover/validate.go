@@ -1,11 +1,19 @@
 package mover
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/token"
 	"strings"
 )
+
+// errNoMatch is the sentinel behind every "no declarations matched" failure.
+// The CLI's -json error path classifies it as kind "no_match" (jsonerr.go), so
+// an orchestrator fanning out splits can tell an empty selection (often
+// expected) apart from a real operation failure. Wrapped, not returned bare, so
+// the message still names the source file and selection.
+var errNoMatch = errors.New("no declarations matched")
 
 // keyMode spells a GenDecl's spec names into keys two ways from one walk:
 // the selector/report vocabulary (declKeys, specKeys) and the
@@ -191,7 +199,7 @@ func validateRenderOpStructural(op renderOp, origSink, origSrc *ast.File) error 
 		if selection == "" {
 			selection = "selection criteria"
 		}
-		return fmt.Errorf("no declarations matched in %s for %s", op.SrcPath, selection)
+		return fmt.Errorf("%w in %s for %s", errNoMatch, op.SrcPath, selection)
 	}
 	// Package mismatch.
 	if origSink != nil && origSink.Name.Name != origSrc.Name.Name {

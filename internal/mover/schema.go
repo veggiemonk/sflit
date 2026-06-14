@@ -184,6 +184,28 @@ func toolSchemaJSON() []byte {
 			"1": "Operation error (collision, package mismatch, same-directory copy, build-constraint mismatch, generated/cgo/dot-import file, parse error, no matches, write error, conflict retries exhausted)",
 			"2": "Flag/usage error (invalid flags or missing required arguments)",
 		},
+		"json_errors": map[string]any{
+			"description": "With -json, a failed run prints a structured error object to stdout (instead of only a stderr line) so a JSON consumer gets a parseable failure. The exit code is unchanged; the object is {error, kind, attempts}. Malformed command-line arguments rejected before the run starts (unknown flags, stray positionals) still report on stderr.",
+			"shape": map[string]string{
+				"error":    "human-readable failure message (same text as the stderr line, without the 'sflit:' prefix)",
+				"kind":     "one of the kind values below",
+				"attempts": "pipeline attempt count (mirrors the success payload's attempts); 0 when the run never started, the exhausted retry count for a conflict",
+			},
+			"kind": map[string]string{
+				"usage":    "invalid invocation or plan shape (exit 2)",
+				"no_match": "the selection matched no declarations (exit 1)",
+				"conflict": "a concurrent write changed a participating file and -retries were exhausted (exit 1)",
+				"failed":   "any other operation failure — name collision, blocked split, package/build-constraint mismatch, generated/cgo/dot-import file, parse/render error, or I/O failure (exit 1)",
+			},
+			"example": map[string]any{
+				"command": "sflit -source big.go -sink filter.go -regex '^NoMatch' -json",
+				"output": map[string]any{
+					"error":    "no declarations matched in big.go for -regex \"^NoMatch\"",
+					"kind":     "no_match",
+					"attempts": 1,
+				},
+			},
+		},
 	}
 	data, _ := json.MarshalIndent(schema, "", "  ")
 	return data

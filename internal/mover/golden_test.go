@@ -84,3 +84,31 @@ func TestGoldenJSONMove(t *testing.T) {
 	}
 	checkGolden(t, "json_move.json", stdout.Bytes())
 }
+
+// TestGoldenJSONError pins the full -json failure payload (the {error, kind,
+// attempts} object) through the real CLI for a no_match failure — the
+// agent-facing error contract, so its bytes must not drift unintentionally.
+// The bare stderr line is asserted absent: -json routes the failure to stdout.
+func TestGoldenJSONError(t *testing.T) {
+	dir := t.TempDir()
+	src := "package p\n\nfunc Other() int { return 3 }\n"
+	if err := os.WriteFile(filepath.Join(dir, "big.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+
+	var stdout, stderr bytes.Buffer
+	code := RunCLI(
+		[]string{"-source", "big.go", "-sink", "filter.go", "-regex", "^NoMatch", "-json"},
+		nil,
+		&stdout,
+		&stderr,
+	)
+	if code != 1 {
+		t.Fatalf("exit %d (want 1), stderr:\n%s", code, stderr.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("want empty stderr on -json failure, got:\n%s", stderr.String())
+	}
+	checkGolden(t, "json_error.json", stdout.Bytes())
+}

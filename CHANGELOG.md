@@ -7,8 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A broken stdout pipe or encode failure while writing `-json` output is no
+  longer swallowed: both the success (`Result`/`PlanResult`) and failure
+  (error object) JSON paths now surface the encode error on stderr and exit
+  non-zero instead of reporting success.
+
 ### Added
 
+- Structured JSON errors on failure with `-json`. A failed run now prints a
+  `{"error", "kind", "attempts"}` object to stdout (previously only a
+  plain-text line went to stderr), so a JSON consumer gets a parseable
+  failure with the same `attempts` field as the success payload. `kind` is one
+  of `usage` (invalid invocation/plan shape, exit 2), `no_match` (the
+  selection matched nothing, exit 1), `conflict` (a concurrent write exhausted
+  `-retries`, exit 1), or `failed` (any other operation error, exit 1). Exit
+  codes are unchanged. Malformed command-line arguments rejected before the
+  run starts still report on stderr. The taxonomy is documented in `-h` and
+  `--tool-schema` (a top-level `json_errors` section) and golden-pinned.
 - `sflit -plan <file.json>` (or `-plan -` to read from stdin): batch mode
   (ADR-0002). Applies N splits from one source in a single process and
   commits every sink plus the rewritten source as one atomic N+1-file write,

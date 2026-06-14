@@ -14,9 +14,12 @@ cmp gamma.go expected_gamma.go
 
 # A multi-line header is rejected up front as a plan-shape error (exit 2),
 # not allowed to fail late as an opaque parse error from imports.Process. The
-# sink it targets must not be created.
+# sink it targets must not be created. With -json the failure is the structured
+# error object on stdout (kind "usage"), not a stderr line.
 ! exec sflit -plan badheaderplan.json -json
-stderr 'header must be a single line'
+! stderr '.'
+stdout '"error": "plan entry 1 \(sink delta.go\): header must be a single line \(no newline\)"'
+stdout '"kind": "usage"'
 ! exists delta.go
 
 -- src.go --

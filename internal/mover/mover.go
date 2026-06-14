@@ -44,7 +44,6 @@ package mover
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -261,19 +260,47 @@ func RunCLI(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) 
 
 	res, err := Run(cfg)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "sflit:", err)
-		var usageErr UsageError
-		if errors.As(err, &usageErr) {
-			return 2
-		}
-		return 1
+		return failRun(stdout, stderr, jsonOutput, err, res.Attempts)
 	}
 	if jsonOutput {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(res)
+		return reportJSON(stdout, stderr, res)
 	}
 	return 0
+}
+
+// reportJSON encodes a successful result to stdout and returns the process exit
+// code: 0 on success, 1 when the stdout write fails. A broken stdout pipe must
+// not pass as success, so the encode error is surfaced on stderr and the run
+// reports failure even though the files were already committed.
+func reportJSON(stdout, stderr io.Writer, v any) int {
+	if err := encodeJSONIndent(stdout, v); err != nil {
+		_, _ = fmt.Fprintln(stderr, "sflit: writing JSON output:", err)
+		return 1
+	}
+	return 0
+}
+
+// failRun maps an operation failure to the shared exit-code contract and, when
+// -json is set, emits the structured error object on stdout instead of the
+// bare stderr line — so a JSON consumer gets a parseable failure with the same
+// kind taxonomy success payloads document. Exit codes are unchanged: a wrapped
+// UsageError is 2, every other operation failure is 1. attempts is the pipeline
+// attempt count (carried even on the error path; 0 when the run never started).
+// If stdout is unwritable, the failure falls back to stderr so it is never lost.
+func failRun(stdout, stderr io.Writer, jsonOutput bool, err error, attempts int) int {
+	if jsonOutput {
+		if encErr := encodeJSONError(stdout, err, attempts); encErr != nil {
+			_, _ = fmt.Fprintln(stderr, "sflit:", err)
+			_, _ = fmt.Fprintln(stderr, "sflit: writing JSON error output:", encErr)
+		}
+	} else {
+		_, _ = fmt.Fprintln(stderr, "sflit:", err)
+	}
+	var usageErr UsageError
+	if errors.As(err, &usageErr) {
+		return 2
+	}
+	return 1
 }
 
 // planSet reports whether -plan was passed (a non-empty default would make a
@@ -323,15 +350,13 @@ func runPlanCLI(
 	} else {
 		data, err := os.ReadFile(filepath.Clean(planPath))
 		if err != nil {
-			_, _ = fmt.Fprintln(stderr, "sflit:", err)
-			return 1
+			return failRun(stdout, stderr, jsonOutput, err, 0)
 		}
 		r = bytes.NewReader(data)
 	}
 	plan, err := decodePlan(r)
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "sflit:", err)
-		return 2
+		return failRun(stdout, stderr, jsonOutput, err, 0)
 	}
 	if logger == nil {
 		logger = slog.New(nopHandler{})
@@ -344,17 +369,10 @@ func runPlanCLI(
 	}
 	res, err := run()
 	if err != nil {
-		_, _ = fmt.Fprintln(stderr, "sflit:", err)
-		var usageErr UsageError
-		if errors.As(err, &usageErr) {
-			return 2
-		}
-		return 1
+		return failRun(stdout, stderr, jsonOutput, err, res.Attempts)
 	}
 	if jsonOutput {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		_ = enc.Encode(res)
+		return reportJSON(stdout, stderr, res)
 	} else if dryRun {
 		// Without -json, a dry run still has to show its preview — that is the
 		// whole point of the flag — so render a concise human-readable summary.
