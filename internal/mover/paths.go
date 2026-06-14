@@ -12,6 +12,44 @@ import (
 	"path/filepath"
 )
 
+// canonicalPath resolves path to its real on-disk location: the longest
+// existing ancestor is canonicalized through symlinks (filepath.EvalSymlinks,
+// which also merges the case/normalization aliases the volume already
+// collapsed) and the not-yet-existing remainder is appended cleaned. Two
+// spellings of one symlinked target — whether the file itself is a symlink or
+// a parent directory is — therefore collapse to one absolute path, so the
+// commit atom locks, hashes, verifies, and renames the real inode instead of
+// the alias (a rename onto a symlink spelling would otherwise replace the link
+// with a regular file rather than write through it). Hard-link aliases share an
+// inode but not a path and remain a documented out-of-scope limitation.
+//
+// It errors only when filepath.Abs fails (os.Getwd unavailable); a missing
+// path is not an error — its existing prefix is resolved and the absent tail
+// appended. This is the single longest-existing-ancestor resolver shared with
+// pathFoldKey.
+func canonicalPath(path string) (string, error) {
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", path, err)
+	}
+	existing := abs
+	var remainder string
+	for {
+		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
+			if remainder == "" {
+				return resolved, nil
+			}
+			return filepath.Join(resolved, remainder), nil
+		}
+		parent := filepath.Dir(existing)
+		if parent == existing {
+			return abs, nil // reached root; nothing resolved
+		}
+		remainder = filepath.Join(filepath.Base(existing), remainder)
+		existing = parent
+	}
+}
+
 // pathFoldKey returns a comparison key for path that folds the same way the
 // lock layer does (foldKey in write.go: Unicode-normalization via norm.NFC,
 // then case via strings.ToLower), so a path-identity guard agrees with the lock
@@ -20,38 +58,20 @@ import (
 // aliased target — where there is no inode to os.SameFile against (sameFile,
 // checkInvariants, dirIdentity).
 //
-// To stay precise on the existing portion of the path it resolves the longest
-// existing ancestor (filepath.EvalSymlinks, which follows symlinks and merges
-// case/normalization aliases that the volume already collapsed), then appends
-// the cleaned, folded remainder that does not exist yet. foldKey is not APFS's
-// exact rule, but — exactly as canonicalLockOrder documents — any fold every
-// process computes identically yields a consistent key; exactness is irrelevant
-// for agreeing with the lock layer. The norm.NFC step in foldKey closes the
-// former blind spot: NFC/NFD spellings of one not-yet-existing remainder now
-// fold equal, so the duplicate-write guard catches them before commit.
+// It canonicalizes through canonicalPath (longest existing ancestor resolved via
+// filepath.EvalSymlinks, absent remainder appended) before folding. foldKey is
+// not APFS's exact rule, but — exactly as canonicalLockOrder documents — any
+// fold every process computes identically yields a consistent key; exactness is
+// irrelevant for agreeing with the lock layer. The norm.NFC step in foldKey
+// closes the former blind spot: NFC/NFD spellings of one not-yet-existing
+// remainder now fold equal, so the duplicate-write guard catches them before
+// commit.
 func pathFoldKey(path string) string {
-	abs, err := filepath.Abs(filepath.Clean(path))
+	canon, err := canonicalPath(path)
 	if err != nil {
-		abs = filepath.Clean(path)
+		return foldKey(filepath.Clean(path))
 	}
-	// Find the longest existing ancestor; EvalSymlinks canonicalizes it.
-	existing := abs
-	var remainder string
-	for {
-		if resolved, err := filepath.EvalSymlinks(existing); err == nil {
-			if remainder == "" {
-				return foldKey(resolved)
-			}
-			return foldKey(filepath.Join(resolved, remainder))
-		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			break // reached root; nothing resolved
-		}
-		remainder = filepath.Join(filepath.Base(existing), remainder)
-		existing = parent
-	}
-	return foldKey(abs)
+	return foldKey(canon)
 }
 
 // sameFile reports whether the source and sink paths name one file.

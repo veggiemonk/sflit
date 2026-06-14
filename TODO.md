@@ -37,12 +37,12 @@ Entry format:
 - **Why deferred:** `printNode` always emits a package clause for a valid `*ast.File`, so the branch is unreachable in practice and the loss is a missing comment, not lost code — lower stakes than the `stripPackageClause` content-drop. Scoped out of the 2026-06-14 HIGH-fix pass to keep it tight.
 - **Acceptance:** `injectFileHeader` returns `([]byte, error)` (or `renderSink` detects and errors), the error propagates up `renderSink`, the single caller is updated, and a red test pins the loud failure.
 
-## `pathFoldKey` climbs ancestors with O(depth²) `EvalSymlinks` calls
+## `canonicalPath` climbs ancestors with O(depth²) `EvalSymlinks` calls
 
 - **Kind:** deferred improvement (perf, LOW/MED).
-- **Context:** `pathFoldKey` (`internal/mover/paths.go`) finds the longest existing ancestor by calling `filepath.EvalSymlinks` on the full path, then the parent, then the grandparent, etc. Each `EvalSymlinks` itself walks the whole prefix, so a path N components deep does ~O(N²) stat work. Called per path-identity guard (`sameFile`, `checkInvariants`, `dirIdentity`), i.e. per plan entry.
+- **Context:** `canonicalPath` (`internal/mover/paths.go`) finds the longest existing ancestor by calling `filepath.EvalSymlinks` on the full path, then the parent, then the grandparent, etc. Each `EvalSymlinks` itself walks the whole prefix, so a path N components deep does ~O(N²) stat work. It is the shared resolver behind `pathFoldKey` (per path-identity guard: `sameFile`, `checkInvariants`, `dirIdentity`) AND the parse-time snapshot canonicalization (`parseGoFile`/`parseGoFileIfExists`), i.e. now called per snapshot path too.
 - **Why deferred:** correctness-neutral; only bites very deep paths or large plans. Out of scope for the 2026-06-14 cleanup.
-- **Acceptance:** longest-existing-ancestor resolution is linear in path depth (e.g. descend from a known-existing root, or resolve once and trim), with the existing fold-key contract and `pathFoldKey` tests unchanged.
+- **Acceptance:** longest-existing-ancestor resolution is linear in path depth (e.g. descend from a known-existing root, or resolve once and trim), with the existing fold-key contract, `canonicalPath`, and `pathFoldKey` tests unchanged.
 
 ## Triplicated "blocked splits" / analyze prose across schema.go, help.go, analyze.go
 
@@ -50,13 +50,6 @@ Entry format:
 - **Context:** the blocked-splits rules and analyze description prose are hand-maintained in three places — `--tool-schema` (`schema.go`), `-h` help text (`help.go`), and the analyze doc (`analyze.go`). They must be kept in sync by hand; drift is a latent doc bug. Consider generating the help text from the schema map (single source of truth).
 - **Why deferred:** quality-only; not part of the 2026-06-14 mover-cleanup scope.
 - **Acceptance:** one authoritative source for the blocked-splits/analyze prose, with `-h`, `--tool-schema`, and the analyze output derived from it; existing help/schema tests stay green.
-
-## Resolve symlinks in the commit atom and lock identity
-
-- **Kind:** deferred improvement (correctness, MED). **Decided 2026-06-12.** Split out of the review umbrella.
-- **Context:** only `pathFoldKey` (`paths.go`) canonicalizes via `filepath.EvalSymlinks`; the commit atom and lock still operate on the spelled path (`write.go:116` explicitly notes "Symlink aliases are not resolved"). Two spellings of one symlinked target therefore get distinct locks and can race or clobber.
-- **Decision (2026-06-12):** resolve, don't refuse — canonicalize via `filepath.EvalSymlinks` on parent dir + base at plan/lock time so writes, hashes, lock order, and lock identity all use the real path; hard-link aliases stay a documented out-of-scope limitation.
-- **Acceptance:** plan/lock time canonicalizes each path; two symlink spellings of one target take the same lock and write the same inode; a red test pins it; hard-link limitation documented.
 
 ## JSON error object on `-json` run failure
 

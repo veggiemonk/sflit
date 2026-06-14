@@ -57,8 +57,14 @@ func TestParseSnapshotHash(t *testing.T) {
 	if !snap.exists {
 		t.Fatal("snapshot of existing file must have exists=true")
 	}
-	if snap.path != p {
-		t.Fatalf("path: got %q want %q", snap.path, p)
+	// The snapshot path is canonicalized through symlinks (canonicalPath), so on
+	// macOS the /var → /private/var TempDir symlink resolves; compare to that.
+	wantPath, err := canonicalPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.path != wantPath {
+		t.Fatalf("path: got %q want %q", snap.path, wantPath)
 	}
 	if want := sha256.Sum256(content); snap.sum != want {
 		t.Fatalf("sum mismatch: got %x want %x", snap.sum, want)
@@ -77,8 +83,14 @@ func TestParseSnapshotMissingSink(t *testing.T) {
 	if snap.exists {
 		t.Fatal("snapshot of missing file must have exists=false")
 	}
-	if snap.path != p {
-		t.Fatalf("path: got %q want %q", snap.path, p)
+	// Even a missing sink's snapshot path is canonicalized (existing parent
+	// resolved through symlinks, absent base appended); compare to canonicalPath.
+	wantPath, err := canonicalPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.path != wantPath {
+		t.Fatalf("path: got %q want %q", snap.path, wantPath)
 	}
 }
 

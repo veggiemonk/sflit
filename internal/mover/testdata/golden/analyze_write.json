@@ -67,8 +67,8 @@
       "uses": [
         "fmt"
       ],
-      "start": 126,
-      "end": 152,
+      "start": 127,
+      "end": 153,
       "exported": false
     },
     {
@@ -79,8 +79,8 @@
         "strings",
         "norm"
       ],
-      "start": 165,
-      "end": 167,
+      "start": 166,
+      "end": 168,
       "exported": false
     },
     {
@@ -96,8 +96,8 @@
         "sort",
         "slices"
       ],
-      "start": 185,
-      "end": 202,
+      "start": 186,
+      "end": 203,
       "exported": false
     },
     {
@@ -118,16 +118,16 @@
         "fmt",
         "sha256"
       ],
-      "start": 208,
-      "end": 225,
+      "start": 209,
+      "end": 226,
       "exported": false
     },
     {
       "key": "type commitEntry",
       "kind": "type",
       "name": "commitEntry",
-      "start": 233,
-      "end": 238,
+      "start": 234,
+      "end": 239,
       "exported": false
     },
     {
@@ -148,10 +148,10 @@
         "fmt",
         "strings"
       ],
-      "start": 258,
-      "end": 376,
+      "start": 259,
+      "end": 377,
       "exported": false
     }
   ],
-  "lines": 376
+  "lines": 377
 }

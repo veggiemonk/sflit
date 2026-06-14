@@ -113,8 +113,9 @@ func (c commit) checkInvariants() error {
 // processes regardless of how each spelled the paths (cwd-relative vs
 // absolute), so paths are canonicalized before sorting; exact-string dedup
 // keeps aliased snapshots of one file from self-deadlocking on a second fd.
-// Symlink aliases are not resolved (filepath.EvalSymlinks fails on
-// not-yet-existing sinks).
+// Symlink aliases are already resolved upstream: parse.go canonicalizes every
+// snapshot path through canonicalPath (existing parent + absent base), so two
+// symlink spellings of one target reach lockAll as one path.
 //
 // On case- and normalization-insensitive volumes (macOS APFS default) two
 // differently-spelled paths (case or NFC/NFD) can name the same sidecar inode.

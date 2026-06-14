@@ -114,6 +114,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The commit atom and its lock now operate on the symlink-resolved real path,
+  not the spelled path. Snapshot paths are canonicalized at parse time
+  (`canonicalPath`: longest existing ancestor resolved via
+  `filepath.EvalSymlinks`, the not-yet-existing remainder appended), so two
+  symlink spellings of one target — whether the file itself or a parent
+  directory is the symlink — take one lock and write the same inode instead of
+  racing for distinct locks, and a rename now writes *through* a symlinked sink
+  to its real inode rather than replacing the link with a regular file.
+  Hard-link aliases (one inode, two paths) remain a documented out-of-scope
+  limitation. `pathFoldKey` shares the same resolver.
 - Import-collision validation now covers unaliased imports, closing four
   holes that wrote broken or miscompiled sinks. The alias-only check missed:
   a sink `import "fmt"` colliding with a source `import fmt "other/path"`

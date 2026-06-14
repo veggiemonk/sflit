@@ -67,10 +67,20 @@ func newFileSnapshot(path string, data []byte) fileSnapshot {
 // Source and sink each get their own FileSet (see parseGoFileIfExists).
 // Hash and AST come from one read so the snapshot matches what was parsed,
 // for commit-time verify.
+//
+// The snapshot path is canonicalized through canonicalPath so the commit atom
+// locks, verifies, and renames the real inode rather than a symlink spelling.
+// The read and parse keep the caller's spelling (content is identical through a
+// symlink, and the spelled filename feeds go/printer positions and analyze's
+// file prefix); only the write-target snapshot is canonical.
 func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	src, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, nil, fileSnapshot{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	canon, err := canonicalPath(path)
+	if err != nil {
+		return nil, nil, fileSnapshot{}, err
 	}
 	fset := token.NewFileSet()
 	// validateStrandedRefs depends on ast.Object resolution for reference
@@ -79,7 +89,7 @@ func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	if err != nil {
 		return nil, nil, fileSnapshot{}, fmt.Errorf("parse %s: %w", path, err)
 	}
-	return fset, file, newFileSnapshot(path, src), nil
+	return fset, file, newFileSnapshot(canon, src), nil
 }
 
 // parseGoFileIfExists is like parseGoFile but returns nil ASTs and an
@@ -87,11 +97,20 @@ func parseGoFile(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 // returned. The sink uses its own FileSet so position-based line heuristics
 // in go/printer remain per-file when sink and moved decls are rendered
 // separately.
+//
+// The not-yet-existing-sink snapshot path is canonicalized too (canonicalPath
+// resolves the existing parent directory through any symlink and appends the
+// absent base), so two aliased spellings of one new sink target one inode at
+// commit — matching the exists branch parseGoFile already canonicalizes.
 func parseGoFileIfExists(path string) (*token.FileSet, *ast.File, fileSnapshot, error) {
 	fset, file, snap, err := parseGoFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, fileSnapshot{path: path}, nil
+			canon, cerr := canonicalPath(path)
+			if cerr != nil {
+				return nil, nil, fileSnapshot{}, cerr
+			}
+			return nil, nil, fileSnapshot{path: canon}, nil
 		}
 		return nil, nil, fileSnapshot{}, err
 	}
